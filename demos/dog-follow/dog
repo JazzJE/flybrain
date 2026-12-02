@@ -1,0 +1,88 @@
+#!/bin/bash
+# dog: start and stop dog-follow from a terminal without typing the long command.
+#
+#   dog run            start following, in the background (robot over Bluetooth, camera on USB)
+#   dog run --watch    camera only, no robot
+#   dog stop           stop; the robot lies down to rest
+#   dog status         is it running?
+#   dog log            show what it prints (Ctrl-C leaves the log, the dog keeps going)
+#   dog view           open the live camera view
+#
+# Anything after "dog run" is passed on to dog-follow (e.g. dog run --stop-width 0.75).
+# Set your robot once:  echo 'export DOG_ROBOT=Bittle05' >> ~/.zshrc
+# Install:  echo 'alias dog="$HOME/flybrain/demos/dog-follow/dog"' >> ~/.zshrc
+
+# Siri / Shortcuts start this with a bare PATH: add the usual places uv is installed
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+ROBOT="${DOG_ROBOT:-}"  # empty: the first Bittle found over Bluetooth
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+LOG="$REPO/demos/dog-follow/dog-follow.log"
+PATTERN="bin/dog-follow"  # the Python process (not uv or the Bluetooth helper)
+VIEW="http://127.0.0.1:8770/"
+
+running() { pgrep -f -- "$PATTERN" >/dev/null; }
+
+camera_port() {
+    for p in /dev/cu.usbmodem* /dev/cu.usbserial*; do
+        [ -e "$p" ] && { echo "$p"; return; }
+    done
+}
+
+case "${1:-}" in
+run)
+    shift
+    if running; then
+        echo "the dog is already running. Stop it first: dog stop"
+        exit 1
+    fi
+    CAM="$(camera_port)"
+    if [ -z "$CAM" ]; then
+        echo "camera not found: plug its USB-C cable into the Mac (check with: ls /dev/cu.*)"
+        exit 1
+    fi
+    cd "$REPO" || exit 1
+    MODE="robot ${ROBOT:-(first Bittle found)} walks"
+    LINK=(--ble "$ROBOT" --i-have-space)
+    for arg in "$@"; do [ "$arg" = "--watch" ] && { LINK=(); MODE="camera only, robot not used"; }; done
+    echo "starting: $MODE, camera $CAM"
+    printf '\n===== dog run %s: %s, camera %s, extra: %s =====\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$MODE" "$CAM" "$*" >>"$LOG"
+    nohup uv run flybrain-bittle ble-run -- \
+        uv run dog-follow "${LINK[@]}" --camera-port "$CAM" --open "$@" >>"$LOG" 2>&1 &
+    echo "live view: $VIEW (opens by itself in a few seconds)"
+    echo "what it prints: dog log      stop it: dog stop"
+    ;;
+stop)
+    if ! running; then
+        echo "the dog is not running"
+        exit 0
+    fi
+    pkill -INT -f -- "$PATTERN"
+    for _ in $(seq 20); do
+        running || { echo "stopped: the robot is resting"; exit 0; }
+        sleep 0.5
+    done
+    pkill -TERM -f -- "$PATTERN"
+    sleep 3
+    if running; then
+        pkill -KILL -f -- "$PATTERN"
+        echo "had to force it off: the robot may still be standing; switch it off by hand"
+    else
+        echo "stopped: the robot is resting"
+    fi
+    ;;
+status)
+    if running; then echo "running (live view: $VIEW)"; else echo "not running"; fi
+    ;;
+log)
+    [ -f "$LOG" ] || { echo "no log yet: dog run first"; exit 1; }
+    tail -n 40 -f "$LOG"
+    ;;
+view)
+    open "$VIEW"
+    ;;
+*)
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+esac
