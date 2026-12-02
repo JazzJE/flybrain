@@ -1,0 +1,407 @@
+"""dog-follow: a Bittle with the camera in its mouth walks behind a yellow target.
+
+The target is another robot dog (yellow, or with a yellow Post-it on its back) that you drive
+with its controller. The camera (Grove Vision AI V2) is plugged into the laptop by its own
+USB-C cable; the follower is driven over Bluetooth or USB.
+
+    uv run dog-follow --mock --open                     # simulator: a drawn target drives around
+    uv run dog-follow --mock --benchmark 60             # every brain on the simulator, scores
+    uv run dog-follow --watch --open                    # real camera, no robot: check the colour
+    uv run flybrain-bittle ble-run -- uv run dog-follow --ble Bittle05 --i-have-space --open
+
+Each loop (10 a second): find the biggest yellow patch -> its direction and width ->
+smooth them (walking sways the camera) -> the fly's pursuit circuit turns the direction into a
+turn command -> the turn command and the width pick a gait (stand, crawl, walk, curve, turn in
+place). When the target leaves the picture the follower turns toward where it was last seen
+for a few seconds, then stands.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import signal
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+from flybrain_demo_api import status
+
+from .steer import BRAINS, Legs, Smoother, choose_gait, make_brain, search_gait
+from .vision import find_yellow
+
+NAME = "dog-follow"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog=NAME, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    link = p.add_mutually_exclusive_group()  # the Flydeck contract: --mock, --port, --ble
+    link.add_argument("--mock", action="store_true", help="simulator: drawn target and camera")
+    link.add_argument("--port", metavar="PATH", help="the follower's USB serial port")
+    link.add_argument(
+        "--ble",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="NAME",
+        help="the follower over Bluetooth; optional name, e.g. Bittle05",
+    )
+    link.add_argument("--watch", action="store_true", help="real camera only, no robot")
+    p.add_argument("--http-port", type=int, default=8770, help="live view port (0 = any)")
+    p.add_argument("--open", action="store_true", help="open the live view in a browser")
+    p.add_argument("--no-open", action="store_true", help="never open a browser")
+    p.add_argument("--i-have-space", action="store_true", help="let the real robot walk")
+    p.add_argument("--duration", type=float, default=0, help="stop after S seconds (0: never)")
+    p.add_argument(
+        "--brain",
+        choices=BRAINS,
+        default="connectome",
+        help="what turns the direction into a turn command",
+    )
+    p.add_argument(
+        "--benchmark",
+        type=float,
+        metavar="S",
+        default=0,
+        help="with --mock: run every brain for S simulated seconds, print scores",
+    )
+    p.add_argument("--seeds", type=int, default=3, help="--benchmark: target paths per brain")
+    p.add_argument("--seed", type=int, default=0, help="simulator: which target path")
+
+    cam = p.add_argument_group("camera")
+    cam.add_argument("--camera-port", default="", help="the camera's serial port (default: probe)")
+    cam.add_argument("--camera-cmd", choices=["sample", "invoke"], default="sample")
+    cam.add_argument("--camera-fov", type=float, default=60.0)
+    cam.add_argument(
+        "--rotate",
+        type=int,
+        choices=[0, 90, 180, 270],
+        default=90,
+        help="turn the image clockwise by this much first (the camera sits "
+        "turned in the mouth: 90 on the robot this was built on)",
+    )
+    cam.add_argument(
+        "--warmup-s",
+        type=float,
+        default=2.5,
+        help="ignore the first frames while the camera sets its exposure",
+    )
+
+    col = p.add_argument_group("colour (PIL's HSV, each 0..255)")
+    col.add_argument("--hue-min", type=int, default=15)
+    col.add_argument("--hue-max", type=int, default=50)
+    col.add_argument("--sat-min", type=int, default=55)
+    col.add_argument("--val-min", type=int, default=90)
+    col.add_argument("--min-pixels", type=int, default=150, help="smaller patches are ignored")
+    col.add_argument(
+        "--join-px", type=int, default=6, help="yellow patches closer than this count as one target"
+    )
+
+    st = p.add_argument_group("steering")
+    st.add_argument(
+        "--smooth-s",
+        type=float,
+        default=0.6,
+        help="average the direction over about this long (walking sways the camera)",
+    )
+    st.add_argument(
+        "--stop-width",
+        type=float,
+        default=0.85,
+        help="stand when the target is this wide (share of the picture)",
+    )
+    st.add_argument("--go-width", type=float, default=0.60, help="walk again below this")
+    st.add_argument("--slow-width", type=float, default=0.55, help="crawl from this width")
+    st.add_argument(
+        "--spin-turn",
+        type=float,
+        default=95.0,
+        help="deg/s: turn in place above this (about 19 deg off centre)",
+    )
+    st.add_argument(
+        "--curve-turn",
+        type=float,
+        default=40.0,
+        help="deg/s: walk in a curve above this (about 8 deg off centre)",
+    )
+    st.add_argument(
+        "--min-gait-s",
+        type=float,
+        default=1.2,
+        help="let a gait run at least this long (about one step cycle)",
+    )
+    st.add_argument("--lost-s", type=float, default=0.5, help="target lost after this long")
+    st.add_argument(
+        "--search-s",
+        type=float,
+        default=4.0,
+        help="then turn toward where it was last seen for this long (0: never)",
+    )
+    st.add_argument(
+        "--turn-sign",
+        type=int,
+        choices=[1, -1],
+        default=1,
+        help="-1 if vtL / wkL turn the robot right",
+    )
+
+    dbg = p.add_argument_group("debugging")
+    dbg.add_argument("--debug-dir", type=Path, help="save an annotated frame twice a second")
+    dbg.add_argument("--save-raw", action="store_true", help="with --debug-dir: also the JPEGs")
+    return p
+
+
+def fail(code: int, message: str) -> int:
+    print(f"{NAME}: {message}", file=sys.stderr)
+    status.failed(message)
+    return code
+
+
+class Follower:
+    """One decision per call: frame in, gait out. Shared by the live loop and the benchmark."""
+
+    def __init__(self, a, legs: Legs):
+        self.a, self.legs = a, legs
+        self.brain = make_brain(a.brain)
+        self.smooth = Smoother(a.smooth_s)
+        self.last_seen = -1e9
+        self.sight = None  # smoothed
+        self.turn: float | None = None
+        self.searching = False
+
+    def step(self, raw, now: float, dt: float) -> str:
+        """``raw``: the Sighting in a fresh frame, or None (nothing yellow, or no new frame)."""
+        a = self.a
+        if raw is not None:
+            if now - self.last_seen > a.lost_s:
+                self.smooth.reset()
+                self.brain.reset()
+            self.sight = self.smooth.add(raw, dt)
+            self.last_seen = now
+        seen = self.sight is not None and now - self.last_seen < a.lost_s
+        self.turn = None
+        if seen:
+            self.turn = math.degrees(self.brain.step(math.radians(self.sight.bearing_deg), dt).turn)
+        gait = choose_gait(self.turn, self.sight.width_frac if seen else None, self.legs.current, a)
+        self.searching = (
+            not seen
+            and self.sight is not None
+            and a.search_s > 0
+            and now - self.last_seen < a.lost_s + a.search_s
+            and self.sight.width_frac < a.stop_width  # not lost because it was right there
+        )
+        if self.searching:
+            gait = search_gait(self.sight.bearing_deg)
+        self.legs.want(gait, now)
+        self.seen = seen
+        return gait
+
+    def describe(self, gait: str, sent: bool) -> list[str]:
+        tail = "" if sent else "  (not sent)"
+        if self.seen:
+            s = self.sight
+            return [
+                (
+                    f"target {s.bearing_deg:+5.1f} deg (+ = left)   width {s.width_frac:.2f} "
+                    f"(stop >= {self.a.stop_width:.2f}, walk < {self.a.go_width:.2f})"
+                ),
+                f"{self.a.brain} turn {self.turn:+6.1f} deg/s  ->  {gait}{tail}",
+            ]
+        if self.searching:
+            lost = time.monotonic() - self.last_seen
+            return [f"lost it: searching ({lost:.1f} s)  ->  {gait}{tail}"]
+        return [f"no target  ->  up{tail}"]
+
+
+def benchmark(a) -> int:
+    """Every brain on the simulator, in simulated time (no threads, as fast as it runs)."""
+    from .sim import SimWorld
+
+    print(
+        f"{'brain':14s} {'in view':>8s} {'|bearing|':>10s} {'distance':>9s} "
+        f"{'near':>6s} {'touches':>8s} {'commands/min':>13s}"
+    )
+    dt = 0.1
+    for brain in BRAINS:
+        rows = []
+        for seed in range(a.seeds):
+            a.brain = brain
+            legs = Legs(None, a.min_gait_s, a.turn_sign)
+            f = Follower(a, legs)
+            w = SimWorld(seed=seed)
+            n = int(a.benchmark / dt)
+            for i in range(n):
+                t = i * dt
+                w.step(dt, legs.current)
+                sight = find_yellow(w.render(legs.current, a.rotate), a) if t >= 0.5 else None
+                f.step(sight, t, dt)
+            rows.append((w.stats.summary(), legs.sent / (a.benchmark / 60)))
+        m = {k: sum(r[0][k] for r in rows) / len(rows) for k in rows[0][0]}
+        cpm = sum(r[1] for r in rows) / len(rows)
+        print(
+            f"{brain:14s} {m['in_view']:8.0%} {m['mean_abs_bearing_deg']:9.1f}° "
+            f"{m['mean_distance_cm']:7.1f}cm {m['near_share']:6.0%} {m['touches']:8.1f} "
+            f"{cpm:13.0f}"
+        )
+    print(
+        f"({a.seeds} target paths x {a.benchmark:.0f} simulated s each; 'near' = target in "
+        "view and 8-40 cm away; the simulator's gait speeds and sway are assumed)"
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
+    a = build_parser().parse_args(argv)
+    if a.benchmark:
+        if not a.mock:
+            return fail(2, "--benchmark runs on the simulator: add --mock")
+        return benchmark(a)
+
+    # Safety rule 1: the first Ctrl-C / Stop / SIGTERM only asks the loop to finish.
+    stop = threading.Event()
+
+    def on_signal(*_):
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        stop.set()
+
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGINT, on_signal)
+        signal.signal(signal.SIGTERM, on_signal)
+
+    real_robot = a.port is not None or a.ble is not None
+    walking = a.mock or (real_robot and a.i_have_space)
+    if real_robot and not a.i_have_space:
+        print(f"{NAME}: observe only: add --i-have-space to let the robot walk", flush=True)
+
+    sent_gait = ["up"]
+    legs_holder: list[Legs] = []
+
+    # ---- the camera
+    if camera is None:
+        if a.mock:
+            from .sim import SimCamera, SimWorld
+
+            camera = SimCamera(SimWorld(seed=a.seed), lambda: sent_gait[0], rotate=a.rotate)
+        else:
+            from fly_pursuit import usbcam
+
+            from .camera import CMD_INVOKE_IMG, CMD_SAMPLE, Camera, FrameReader
+
+            if a.camera_port and not Path(a.camera_port).exists():
+                import glob
+
+                found = sorted(glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/cu.usbserial*"))
+                return fail(
+                    4,
+                    f"no such camera port {a.camera_port}; USB serial ports now: "
+                    f"{', '.join(found) or 'none (is the camera plugged in?)'}",
+                )
+            port = a.camera_port or usbcam.find_camera_port(skip=[a.port])
+            if not port:
+                return fail(
+                    4,
+                    "camera not found: plug its USB-C cable into the laptop, or give --camera-port",
+                )
+            cmd = CMD_SAMPLE if a.camera_cmd == "sample" else CMD_INVOKE_IMG
+            camera = Camera(port, FrameReader(), cmd)
+    reader = camera.reader
+
+    # ---- the robot
+    if bot is None and not a.watch:
+        from flybrain_edge.bittle import Bittle, MockBittle, MockTransport, open_transport
+
+        bot = Bittle(
+            MockTransport(MockBittle()) if a.mock else open_transport(port=a.port, ble=a.ble)
+        )
+    status.state("connecting")
+    if bot is not None:
+        from flybrain_edge.bittle import TransportError
+        from flybrain_edge.bittle.robot import BittleError
+
+        print("connecting to the robot ...", flush=True)
+        try:
+            bot.connect(boot_timeout=0.5 if a.mock else 12.0)
+        except (TransportError, BittleError, OSError) as e:
+            return fail(4, f"cannot connect to the robot: {e}")
+        print("connected; standing up (kup) ...", flush=True)
+        stood = bot.skill("up", timeout=5.0)
+        print("stood up" if stood else "WARNING: no answer to kup (stand)", flush=True)
+        bot.set_joint(0, 0)  # head straight: the camera looks where the body points
+
+    def on_send(skill: str) -> None:
+        sent_gait[0] = skill
+
+    legs = Legs(bot if walking else None, a.min_gait_s, a.turn_sign, on_send=on_send)
+    legs_holder.append(legs)
+    follower = Follower(a, legs)
+
+    # ---- the live view (also Flydeck's dashboard)
+    from .view import Preview
+
+    try:
+        preview = Preview(a.http_port)
+    except OSError as e:
+        if bot is not None:
+            bot.close()
+        return fail(5, f"live view port {a.http_port} unavailable ({e})")
+    print(f"live camera view: {preview.url}", flush=True)
+    if a.open and not a.no_open:
+        webbrowser.open(preview.url)
+    if a.debug_dir:
+        a.debug_dir.mkdir(parents=True, exist_ok=True)
+
+    code = 0
+    try:
+        try:
+            camera.start()
+        except OSError as e:
+            return (code := fail(4, f"camera port {camera.port}: {e}"))
+        status.ready(preview.url)
+        status.state("running", "following" if walking else "observing")
+        print(f"camera on {camera.port}; brain: {a.brain}; walking: {walking}", flush=True)
+        t0 = last = time.monotonic()
+        next_debug = 0.0
+        last_frame_t = 0.0
+        while not stop.wait(max(0.0, 0.1 - (time.monotonic() - last))):
+            now = time.monotonic()
+            dt, last = now - last, now
+            if a.duration and now - t0 > a.duration:
+                break
+            if camera.error:
+                code = fail(1, camera.error)
+                break
+            jpeg, t_frame = reader.latest()
+            sight, view, fresh = None, {}, False
+            if jpeg is not None and t_frame != last_frame_t and now - t0 >= a.warmup_s:
+                last_frame_t, fresh = t_frame, True
+                dbg = None
+                if a.debug_dir and now >= next_debug:
+                    dbg, next_debug = a.debug_dir / f"{now - t0:07.2f}.png", now + 0.5
+                    if a.save_raw:
+                        (a.debug_dir / f"{now - t0:07.2f}_raw.jpg").write_bytes(jpeg)
+                sight = find_yellow(jpeg, a, dbg, view)
+            gait = follower.step(sight, now, dt)
+            lines = follower.describe(gait, walking)
+            print(f"{now - t0:6.1f}s  " + "   ".join(lines), flush=True)
+            if fresh and "overlay" in view:
+                preview.push(view["overlay"], view.get("box") if sight else None, lines)
+            if reader.frames == 0 and now - t0 > 8:
+                status.state("attention", "no images from the camera: check its cable")
+    finally:
+        preview.close()
+        camera.stop()
+        if bot is not None:
+            bot.close()  # always rests the robot
+        print(f"frames received: {reader.frames}; gait commands sent: {legs.sent}", flush=True)
+        if a.mock and hasattr(camera, "world"):
+            print(f"simulator: {camera.world.stats.summary()}", flush=True)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
