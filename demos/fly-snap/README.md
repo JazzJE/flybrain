@@ -25,9 +25,10 @@ uv run fly-snap --port /dev/cu.usbmodemXXXX --claw-test       # open and close t
 
 ## The claw on the real dog (learned the hard way)
 
-- Joint 2. With calibration offset 0: 0 = open end (the firmware clamps below 0), about 60 = closed.
+- Joint 2. With calibration offset 0: 60 = open, 0 = shut (direction taken from
+  `scripts/arm-fetch/fetch.py`, checked there by camera; an earlier version of this demo had it reversed).
   **Never command more than 60**: the gear skips and clicks. The code clamps to `CLAW_MAX_DEG`.
-- At offset 0 the claw opens only a little. Do not fix that with the calibration offset (`c 2 <n>`):
+- Do not change the claw's calibration offset (`c 2 <n>`) to open it wider:
   it moves the whole range into the mechanical stop. Re-seat the gear on the servo shaft instead
   (Petoi's Joint Calibrator page), with the servo held at zero.
 - Petoi's automatic claw calibration `c-2` froze the board on firmware B10_250622.
@@ -36,4 +37,5 @@ uv run fly-snap --port /dev/cu.usbmodemXXXX --claw-test       # open and close t
 
 ## What was done
 
+- 2026-12-05: claw direction corrected to 60 = open, 0 = shut, as in scripts/arm-fetch.
 - 2026-12-05: demo created: controller, simulated benchmark, claw test, button remote; claw limits after a gear-skip on the robot.

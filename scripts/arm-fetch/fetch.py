@@ -1,14 +1,21 @@
 """Fetch a colored object with the arm: live view at http://127.0.0.1:8771/ with what the dog sees and
-what it is trying to do. Aim at the colored blob, walk in short bursts until it sits between
+what it is trying to do. Aim at the colored blob (--brain: the fly's pursuit circuit with real,
+shuffled or random wiring, a proportional baseline, or the first hand rule), walk in short bursts until it sits between
 the claw tips (bottom of the image), then open claw, lower, close, lift.
 
 uv run python scripts/arm-fetch/fetch.py [--dog PORT] [--cam PORT]   # Ctrl-C stops and rests it
+uv run python scripts/arm-fetch/fetch.py --brain connectome          # the fly circuit aims the head
+uv run python scripts/arm-fetch/fetch.py --sim                       # aiming only, no robot: all brains
+Every run appends one line to scripts/arm-fetch/runs.jsonl (brain, moves, aim errors, how it ended).
 
 Tried on a Bittle X+Arm (B10_250622) on a table, 2026-12-05, with a XIAO ESP32-S3 Sense camera
 riding on the arm, mounted upside down. Body turns alone overshot; head aiming is untested.
 """
 
 import argparse
+import json
+import math
+import random
 import signal
 import threading
 import time
@@ -26,8 +33,74 @@ ap = argparse.ArgumentParser(
 )
 ap.add_argument("--dog", default="/dev/cu.usbmodem5AA90268271", help="the Bittle's USB serial port")
 ap.add_argument("--cam", default="/dev/cu.usbmodem101", help="the XIAO camera's USB serial port")
+ap.add_argument(
+    "--brain",
+    choices=["rule", "connectome", "rewired", "random", "baseline"],
+    default="rule",
+    help="what aims the head: rule = 0.15 deg per pixel (the first version); connectome / rewired "
+    "/ random = the pursuit circuit with real / shuffled / random wiring; baseline = proportional",
+)
+ap.add_argument("--seed", type=int, default=0, help="which shuffled or random wiring")
+ap.add_argument(
+    "--aim-s",
+    type=float,
+    default=0.13,
+    help="seconds a brain's turn rate is applied per look. 0.13 makes the proportional baseline "
+    "move the head 0.8 of the error, the same as the rule's 0.15 deg/px; all brains share it",
+)
+ap.add_argument("--sim", action="store_true", help="aim at simulated targets, no robot, and exit")
 args = ap.parse_args()
 DOG, CAM = args.dog, args.cam
+DEG_PER_PX = 60 / 320  # the camera's 60 degree view over 320 columns (the rule's comment)
+PAN_LIMIT = 40
+RUNS = __file__.replace("fetch.py", "runs.jsonl")
+
+
+def make_brain(name, seed):
+    if name == "rule":
+        return None
+    from flybrain_models.pursuit import ProportionalSteer, PursuitCircuit
+
+    return (
+        ProportionalSteer()
+        if name == "baseline"
+        else PursuitCircuit.from_pack("pursuit", name, seed)
+    )
+
+
+def aim_step(brain, pan, err_px):
+    """New head pan (deg, + = left) for a target err_px right of the claw column."""
+    if brain is None:
+        step = -0.15 * err_px
+    else:
+        bearing = math.radians(-err_px * DEG_PER_PX)  # + = left, as the circuit expects
+        brain.reset()
+        step, dt = 0.0, 0.01
+        for _ in range(round(args.aim_s / dt)):
+            step += math.degrees(brain.step(bearing, dt).turn) * dt
+    return max(-PAN_LIMIT, min(PAN_LIMIT, round(pan + step)))
+
+
+def simulate(n=200, max_steps=12):
+    """Head aiming alone: target at a random bearing within +-25 deg, 2 px of camera noise."""
+    print(f"{'brain':<11} {'aimed':>6} {'looks':>6} {'final error':>12}")
+    for name in ("connectome", "rewired", "random", "baseline", "rule"):
+        rng, ok, looks, final = random.Random(1), 0, [], []
+        brain = make_brain(name, args.seed)
+        for _ in range(n):
+            target, pan = rng.uniform(-25, 25), 0
+            for k in range(1, max_steps + 1):
+                err = -(target - pan) / DEG_PER_PX + rng.gauss(0, 2)
+                if abs(err) <= X_TOL:
+                    break
+                pan = aim_step(brain, pan, err)
+            hit = abs(target - pan) / DEG_PER_PX <= X_TOL
+            ok += hit
+            looks.append(k)
+            final.append(abs(target - pan))
+        print(f"{name:<11} {ok / n:>6.0%} {sum(looks) / n:>6.1f} {sum(final) / n:>10.1f} deg")
+
+
 TARGET = "#b4c06a"  # the yellow-green cylinder, hue ~68
 # Measured with the arm at 0 (low) and the image turned 180: the claw tips sit at the bottom.
 CLAW_X, X_TOL = 200, 30  # image column the object should be centred on to land in the claw
@@ -86,6 +159,16 @@ def viewer(reader, preview):
 
 
 def main():
+    brain = make_brain(args.brain, args.seed)
+    run = {
+        "t": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "brain": args.brain,
+        "seed": args.seed,
+        "aim_s": args.aim_s,
+        "aim_errors_px": [],
+        "end": "stopped",
+    }
+    t0 = time.monotonic()
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     cam = Camera(CAM, FrameReader(), CMD_SAMPLE)
     cam.start()
@@ -120,6 +203,7 @@ def main():
         while not stop.is_set():
             if state["moves"] >= MAX_MOVES:
                 say("giving up", f"{MAX_MOVES} moves used")
+                run["end"] = "gave up"
                 break
             box = state["box"]
             if box is None:
@@ -145,6 +229,7 @@ def main():
                 say("grabbing", "lift")
                 cmd("i 1 60")
                 time.sleep(1.5)
+                run["end"] = "grab sequence done"
                 say("done", "lifted - is the cylinder in the claw?")
                 time.sleep(4)
                 break
@@ -156,9 +241,10 @@ def main():
                     pan = aim["pan"] = 0
                     cmd("i 0 0")
                 else:  # positive pan = head left; 0.15 deg/px is a bit under the 60deg/320px fov
-                    pan = aim["pan"] = max(-40, min(40, round(pan - 0.15 * err)))
+                    pan = aim["pan"] = aim_step(brain, pan, err)
                     state["moves"] += 1
-                    say("aiming head", f"to {pan} deg: target {err:+.0f}px off")
+                    run["aim_errors_px"].append(round(err))
+                    say(f"aiming head [{args.brain}]", f"to {pan} deg: target {err:+.0f}px off")
                     cmd(f"i 0 {pan}")
                     time.sleep(0.8)
                 continue
@@ -167,6 +253,9 @@ def main():
                 burst("kwkF", 0.4 if GRAB_Y - bottom < 40 else 0.8)
     finally:
         stop.set()
+        run.update(moves=state["moves"], seconds=round(time.monotonic() - t0, 1))
+        with open(RUNS, "a") as f:
+            f.write(json.dumps(run) + "\n")
         say("resting", "")
         cmd("i 1 0")
         time.sleep(0.5)
@@ -175,4 +264,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    simulate() if args.sim else main()

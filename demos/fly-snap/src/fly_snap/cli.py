@@ -22,9 +22,8 @@ from flybrain_edge.bittle import Bittle, MockBittle, MockTransport, TransportErr
 from flybrain_edge.bittle import protocol as P
 from flybrain_edge.bittle.robot import BittleError
 
-
-# Claw (joint 2) on our Bittle X+Arm, calibration offset 0: 0 = open end (the firmware clamps below
-# 0), about 60 = closed. Past that the gear skips (clicking): on 2026-12-05 a shifted zero plus an
+# Claw (joint 2) on our Bittle X+Arm, calibration offset 0: 60 = open, 0 = shut (direction as in
+# scripts/arm-fetch, checked there by camera). Past 60 the gear skips (clicking): on 2026-12-05 a shifted zero plus an
 # 80 deg command drove it into its stop. Never send more than this.
 CLAW_MAX_DEG = 60
 
@@ -52,8 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--wags", type=int, default=3, help="head wags (1-10)")
     ap.add_argument("--remote", action="store_true", help="buttons on the dashboard drive the claw and the arm skills; nothing moves by itself")
     ap.add_argument("--claw-test", action="store_true", help="open and close the claw instead of wagging (legs do not walk)")
-    ap.add_argument("--claw-open", type=int, default=0, help="claw open angle, deg (0 = open on our dog)")
-    ap.add_argument("--claw-closed", type=int, default=55, help="claw closed angle, deg (never above 60: the gear skips)")
+    ap.add_argument("--claw-open", type=int, default=60, help="claw open angle, deg (as scripts/arm-fetch)")
+    ap.add_argument("--claw-closed", type=int, default=0, help="claw closed angle, deg (as scripts/arm-fetch)")
     ap.add_argument("--walk", action="store_true", help="walk forward for about a second")
     ap.add_argument("--i-have-space", action="store_true", help="allow --walk (the legs move)")
     ap.add_argument("--duration", type=float, default=None, help="stop after N seconds")
