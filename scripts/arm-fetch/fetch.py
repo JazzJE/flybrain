@@ -262,6 +262,10 @@ def main():
     def cmd(text):
         bot.send(text.encode() + b"\n", echo=text[0], timeout=4)
 
+    # The voice module is on after every boot and starts skills by itself in a noisy room.
+    # XAd is what the firmware itself sends to silence it during calibration.
+    bot.send(b"XAd\n", echo="X", timeout=3)
+
     aim = {"pan": 0}
 
     def burst(gait, secs):
