@@ -25,7 +25,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .camera import FrameReader
-from .vision import hex_rgb
 
 FRAME = 240
 FOV_DEG = 60.0
@@ -158,8 +157,8 @@ class SimWorld:
                 d.rectangle([xc - w / 2, bottom - h, xc + w / 2, bottom], fill=color)
 
         draw_object(self.tx, self.ty, target_color, TARGET_W_CM, TARGET_H_CM)
-        # Offset the orange marker and size it to exercise the >70%-of-frame stop behavior.
-        draw_object(12.0, 4.5, avoid_color, 8.0, 10.0)
+        # Keep orange clear of the green target and size it to exercise the stop threshold.
+        draw_object(12.0, 10.0, avoid_color, 8.0, 10.0)
         arr = np.asarray(img, dtype=np.int16)
         arr = arr + np.random.default_rng(int(self.t * 1000)).integers(-6, 7, arr.shape)
         img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))

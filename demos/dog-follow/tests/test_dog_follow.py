@@ -11,7 +11,7 @@ from dog_follow.cli import build_parser, main
 from dog_follow.flydeck import SPEC
 from dog_follow.sim import SimWorld
 from dog_follow.steer import Legs, choose_gait
-from dog_follow.vision import _biggest_blob, find_yellow
+from dog_follow.vision import _biggest_blob, find_colors, hex_rgb
 
 
 def test_spec_is_valid():
@@ -26,13 +26,50 @@ def test_sees_the_drawn_target_on_the_correct_side():
     w = SimWorld()
     for ty, sign in ((8.0, 1), (-8.0, -1)):  # target to the follower's left, then right
         w.tx, w.ty = 40.0, ty
-        s = find_yellow(w.render("up", a.rotate), a)
+        s, _ = find_colors(
+            w.render(
+                "up",
+                a.rotate,
+                target_color=hex_rgb(a.target_color),
+                avoid_color=hex_rgb(a.avoid_color),
+            ),
+            a,
+        )
         assert s is not None and np.sign(s.bearing_deg) == sign, s
     w.tx, w.ty = 12.0, 0.0
-    near = find_yellow(w.render("up", a.rotate), a)
+    near, _ = find_colors(
+        w.render("up", a.rotate, hex_rgb(a.target_color), hex_rgb(a.avoid_color)), a
+    )
     w.tx = 60.0
-    far = find_yellow(w.render("up", a.rotate), a)
+    far, _ = find_colors(
+        w.render("up", a.rotate, hex_rgb(a.target_color), hex_rgb(a.avoid_color)), a
+    )
     assert near.width_frac > far.width_frac
+
+
+def test_mock_orange_patch_exceeds_stop_height():
+    a = build_parser().parse_args(["--mock"])
+    w = SimWorld()
+    _, orange = find_colors(
+        w.render("up", a.rotate, hex_rgb(a.target_color), hex_rgb(a.avoid_color)), a
+    )
+    assert orange is not None and orange.height_frac > a.stop_height
+
+
+def test_follower_stops_when_orange_patch_exceeds_height(monkeypatch):
+    from dog_follow.cli import Follower
+    from dog_follow.vision import Sighting
+
+    monkeypatch.setattr("dog_follow.cli.make_brain", lambda _: None)
+    sent = []
+    legs = Legs(SimpleNamespace(skill=lambda gait, wait: sent.append(gait)), 1.0)
+    legs.want("wkF", 0.0)
+    follower = Follower(build_parser().parse_args(["--mock"]), legs)
+
+    gait = follower.step(None, Sighting(0.0, 0.5, 1000, 0.71), 1.0, 0.1)
+
+    assert gait == "up"
+    assert sent == ["wkF", "up"]
 
 
 def test_biggest_blob_picks_the_largest_region():
