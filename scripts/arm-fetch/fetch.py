@@ -241,6 +241,7 @@ def simulate(n=200, max_steps=12):
 
 
 W_FAR, W_NEAR = 0.05, 0.22  # box width (share of the picture) mapped to proximity 0 and 1
+LOOM_SMOOTH_S = 0.3  # low-pass on the box width before the looming circuit
 
 
 def make_loom(name, seed):
@@ -268,18 +269,25 @@ def loom_inputs(width, err_px):
 
 
 def simulate_strike():
-    """Walking approach as on the robot: 0.8 s bursts (box grows), 1.5 s still, 10 frames/s."""
-    print(f"\n{'strike':<11} fires at width (share of picture; grabs happened at 0.17)")
+    """Walking approach as on the robot: 0.8 s bursts (box grows), 1.5 s still, 10 frames/s,
+    3 px of box jitter, the same low-pass as on the robot."""
+    print(f"\n{'strike':<11} fires in / at width (share of picture; grabs happened at 0.17)")
     for name in [*FLY, "baseline"]:
         for seed in [0] if name in ("connectome", "baseline") else [0, 1]:
-            m, w, fired = make_loom(name, seed), 0.05, None
-            while w < 0.26 and fired is None:
-                for k in range(23):
-                    w += 0.004 if k < 8 else 0.0
-                    out = m.step(*loom_inputs(w, 0), 0.1 / args.loom_speedup)
-                    if out.trigger and fired is None:
-                        fired = w
-            print(f"{name + str(seed):<11} {'never' if fired is None else f'{fired:.3f}'}")
+            rng, hits = random.Random(3), []
+            for _ in range(20):
+                m, w, sm, fired = make_loom(name, seed), 0.05, 0.05, None
+                while w < 0.26 and fired is None:
+                    for k in range(23):
+                        w += 0.004 if k < 8 else 0.0
+                        sm += 0.1 / (LOOM_SMOOTH_S + 0.1) * (w + rng.gauss(0, 3 / 320) - sm)
+                        out = m.step(*loom_inputs(sm, 0), 0.1 / args.loom_speedup)
+                        if out.trigger and fired is None:
+                            fired = w
+                hits += [] if fired is None else [fired]
+            hits.sort()
+            where = f"earliest {hits[0]:.3f}, median {hits[len(hits) // 2]:.3f}" if hits else ""
+            print(f"{name + str(seed):<11} {len(hits):>2}/20 approaches  {where}")
 
 
 def simulate_search():
@@ -408,10 +416,21 @@ def viewer(reader, preview, loom):
         if img is not None:
             state["box"], state["seen"] = box, time.monotonic() if box else state["seen"]
             now, dt, last = time.monotonic(), time.monotonic() - last, time.monotonic()
-            if loom is not None:  # the looming circuit sees every frame, sped up (--loom-speedup)
-                width = 0.0 if box is None else (box[2] - box[0]) / img.width
-                err = 0.0 if box is None else (box[0] + box[2]) / 2 - CLAW_X
-                out = loom.step(*loom_inputs(width, err), dt / args.loom_speedup)
+            if loom is not None and (box is None or fly.get("turning")):
+                # No target, or the dog itself is turning (the picture swings): no looming input,
+                # and start afresh afterwards so the reappearing box is not a sudden loom.
+                fly["width"] = None
+                fly["loom_drive"] = 0.0
+            elif loom is not None:  # the looming circuit sees every frame, sped up (--loom-speedup)
+                width = (box[2] - box[0]) / img.width
+                if fly.get("width") is None:
+                    loom.reset()
+                    fly["width"] = width
+                # 3 px of box jitter, sped up 10x, is a faster loom than a hand: without this the
+                # circuit fired at 37 px on the robot (2026-12-05 14:55). 0.3 s low-pass.
+                fly["width"] += dt / (LOOM_SMOOTH_S + dt) * (width - fly["width"])
+                err = (box[0] + box[2]) / 2 - CLAW_X
+                out = loom.step(*loom_inputs(fly["width"], err), dt / args.loom_speedup)
                 fly["loom_drive"] = out.drive / out.threshold if out.threshold else 0.0
                 if out.trigger or fly["loom_drive"] >= 1.0:
                     fly["loom_t"] = now
@@ -501,7 +520,7 @@ def main():
         gyro rate) and the yaw itself as its landmark cue, as fly-compass does."""
         prev = yaw0 = None
         while not stop.is_set():
-            s = bot.latest_sample()
+            s = bot.latest_sample  # a property
             if s is not None and (prev is None or s.t > prev.t):
                 yaw0 = s.yaw_deg if yaw0 is None else yaw0
                 cue = math.radians(wrap_deg(s.yaw_deg - yaw0))  # + = left, 0 = start heading
@@ -526,11 +545,13 @@ def main():
 
     def burst(gait, secs):
         state["moves"] += 1
+        fly["turning"] = gait.startswith("kvt")
         cmd(gait)
         nap(secs)
         cmd("kup")
         cmd(f"i 0 {aim['pan']}")
         nap(0.9)  # let the camera settle before the next look
+        fly["turning"] = False
 
     try:
         say("standing up", "arm low, claw shut")
