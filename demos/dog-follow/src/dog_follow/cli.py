@@ -80,7 +80,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=0, help="simulator: which target path")
 
     cam = p.add_argument_group("camera")
-    cam.add_argument("--camera-port", default="", help="the camera's serial port (default: probe)")
+    cam.add_argument(
+        "--camera-port",
+        default="",
+        help="the camera's serial port, or socket://flybrain-cam.local:3333 for the XIAO over Wi-Fi "
+        "(default: probe USB)",
+    )
     cam.add_argument("--camera-cmd", choices=["sample", "invoke"], default="sample")
     cam.add_argument("--camera-fov", type=float, default=60.0)
     cam.add_argument(
@@ -350,9 +355,9 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
         else:
             from fly_pursuit import usbcam
 
-            from .camera import CMD_INVOKE_IMG, CMD_SAMPLE, Camera, FrameReader
+            from .camera import CMD_INVOKE_IMG, CMD_SAMPLE, Camera, FrameReader, xiao_port
 
-            if a.camera_port and not Path(a.camera_port).exists():
+            if a.camera_port and "://" not in a.camera_port and not Path(a.camera_port).exists():
                 import glob
 
                 found = sorted(glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/cu.usbserial*"))
@@ -361,7 +366,7 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                     f"no such camera port {a.camera_port}; USB serial ports now: "
                     f"{', '.join(found) or 'none (is the camera plugged in?)'}",
                 )
-            port = a.camera_port or usbcam.find_camera_port(skip=[a.port])
+            port = a.camera_port or usbcam.find_camera_port(skip=[a.port]) or xiao_port()
             if not port:
                 return fail(
                     4,

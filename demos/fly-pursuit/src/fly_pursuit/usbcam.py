@@ -137,10 +137,11 @@ class UsbCameraReader(PositionStore):
 
 # ---- the port --------------------------------------------------------------------------
 def open_serial(port: str, baud: int = BAUD):
-    """A pyserial port (replaced by a fake in tests)."""
+    """A pyserial port (replaced by a fake in tests). ``port`` may also be a pyserial URL such as
+    ``socket://flybrain-cam.local:3333`` (the XIAO camera over Wi-Fi)."""
     import serial  # pyserial
 
-    return serial.Serial(port, baud, timeout=0.05, write_timeout=1.0)
+    return serial.serial_for_url(port, baud, timeout=0.05, write_timeout=1.0)
 
 
 def list_ch343_ports() -> list[str]:

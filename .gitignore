@@ -31,3 +31,6 @@ dist/
 
 # Local artwork rendering and verification scratch files
 /work/
+
+# XIAO Wi-Fi credentials
+firmware/xiao-esp32s3/xiao_cam/wifi_secrets.h

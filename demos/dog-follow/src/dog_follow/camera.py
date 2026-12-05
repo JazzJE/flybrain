@@ -1,4 +1,5 @@
-"""The camera on its own USB cable: a Grove Vision AI V2 that sends a JPEG of every frame.
+"""The camera on its own USB cable: a Grove Vision AI V2 (or a XIAO ESP32-S3 Sense running
+firmware/xiao-esp32s3/xiao_cam) that sends a JPEG of every frame.
 
 Same cable and port as ``fly-pursuit --camera usb`` (whose SSCMA parser this reuses), but asks
 for images (``AT+SAMPLE=-1``) instead of the face model's boxes, so the laptop can look for a
@@ -45,6 +46,14 @@ class FrameReader:
     def latest(self) -> tuple[bytes | None, float]:
         with self.lock:
             return self.jpeg, self.t
+
+
+def xiao_port() -> str | None:
+    """A XIAO ESP32-S3 Sense running firmware/xiao-esp32s3/xiao_cam speaks the same lines as the
+    Grove camera; it shows up as Espressif's own USB serial (VID 0x303A) instead of a CH343."""
+    from serial.tools import list_ports
+
+    return next((p.device for p in list_ports.comports() if p.vid == 0x303A), None)
 
 
 class Camera:
