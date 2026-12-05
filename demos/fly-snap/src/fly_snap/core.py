@@ -18,7 +18,7 @@ W_FAR, W_NEAR = 0.10, 0.60  # box width (share of picture) mapped to looming pro
 AIM_TOL = math.radians(10)  # the claw closes only when the target is this close to centre
 HALF_FOV = math.radians(30)
 PAN_LIMIT = 80.0  # deg, as flybrain_edge.bittle.protocol.DEFAULT_PAN_LIMIT_DEG
-CLAW_OPEN, CLAW_CLOSED, HOLD_S = 60, 0, 1.5  # deg; UNVERIFIED on hardware (--claw-open/-closed)
+CLAW_OPEN, CLAW_CLOSED, HOLD_S = 0, 55, 1.5  # deg, joint 2, calibration offset 0; never above 60
 BRAINS = ("connectome", "rewired", "random", "baseline")
 
 
