@@ -155,6 +155,12 @@ ap.add_argument(
     "gyro = the same with a plain integrator",
 )
 ap.add_argument(
+    "--circuit-only",
+    action="store_true",
+    help="only the looming circuit may start the grab (no start on size alone): for comparing "
+    "connectome with rewired / random",
+)
+ap.add_argument(
     "--gait",
     default="kcrF",
     help="forward gait for the approach and the grab: kcrF crawl (slow, steadier picture) or kwkF",
@@ -722,7 +728,7 @@ def main():
                 return box[3] >= GRAB_Y and wide >= args.grab_width
             # shortcut: a close, still target never fires the looming circuit, so size alone
             # also starts the grab; drop this if only the circuit may start it
-            return fired() or wide >= args.grab_width
+            return fired() or (wide >= args.grab_width and not args.circuit_only)
 
         def grab():
             """One motion: keep walking with the arm forward and the claw open until the target
