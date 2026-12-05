@@ -158,8 +158,8 @@ class SimWorld:
                 d.rectangle([xc - w / 2, bottom - h, xc + w / 2, bottom], fill=color)
 
         draw_object(self.tx, self.ty, target_color, TARGET_W_CM, TARGET_H_CM)
-        # Static green floor marker in the initial target path.
-        draw_object(12.0, 0.0, avoid_color, 8.0, 8.0)
+        # Offset the green marker so it is visible beside, rather than occluding, the target.
+        draw_object(12.0, 4.5, avoid_color, 8.0, 8.0)
         arr = np.asarray(img, dtype=np.int16)
         arr = arr + np.random.default_rng(int(self.t * 1000)).integers(-6, 7, arr.shape)
         img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))

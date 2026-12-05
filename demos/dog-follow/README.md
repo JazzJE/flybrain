@@ -20,7 +20,7 @@ the target dog with its own controller.
 
 ```bash
 uv sync
-uv run dog-follow --mock --open                     # the simulator: a drawn target drives around
+uv run dog-follow --mock --open                     # orange target and offset green marker
 uv run dog-follow --mock --benchmark 90             # every brain on the simulator, with scores
 uv run dog-follow --watch --open                    # real camera, no robot: check what it sees
 uv run dog-follow --watch --open --target-color '#cf8659' --avoid-color '#b6bf00'
