@@ -15,6 +15,7 @@ class Sighting:
     bearing_deg: float  # + = to the left
     width_frac: float  # blob width / frame width: bigger = closer
     pixels: int
+    height_frac: float = 0.0  # blob bounding-box height / frame height
 
 
 def hex_rgb(color: str) -> tuple[int, int, int]:
@@ -56,7 +57,8 @@ def find_yellow(
     x_c = 0.5 * (xs.min() + xs.max())
     bearing = (w_img / 2 - x_c) / w_img * a.camera_fov  # same convention as fly-pursuit
     width = (xs.max() - xs.min() + 1) / w_img
-    return Sighting(bearing, width, int(blob.sum()))
+    height = (ys.max() - ys.min() + 1) / mask.shape[0]
+    return Sighting(bearing, width, int(blob.sum()), height)
 
 
 def find_colors(
@@ -88,8 +90,8 @@ def find_colors(
     target_mask, avoid_mask = mask_for(a.target_color), mask_for(a.avoid_color)
     target_blob = _largest_color_blob(target_mask, a.join_px, a.min_pixels)
     avoid_blob = _largest_color_blob(avoid_mask, a.join_px, a.min_pixels)
-    target = _sighting(target_blob, img.width, a.camera_fov)
-    avoid = _sighting(avoid_blob, img.width, a.camera_fov)
+    target = _sighting(target_blob, img.width, img.height, a.camera_fov)
+    avoid = _sighting(avoid_blob, img.width, img.height, a.camera_fov)
     if debug_path is not None or out is not None:
         over = _color_overlay(
             img,
@@ -125,14 +127,17 @@ def _box(blob: np.ndarray) -> tuple[int, int, int, int]:
     return int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
 
 
-def _sighting(blob: np.ndarray | None, width_px: int, fov: float) -> Sighting | None:
+def _sighting(
+    blob: np.ndarray | None, width_px: int, height_px: int, fov: float
+) -> Sighting | None:
     if blob is None:
         return None
-    x0, _, x1, _ = _box(blob)
+    x0, y0, x1, y1 = _box(blob)
     x_c = 0.5 * (x0 + x1)
     bearing = (width_px / 2 - x_c) / width_px * fov
     width = (x1 - x0 + 1) / width_px
-    return Sighting(bearing, width, int(blob.sum()))
+    height = (y1 - y0 + 1) / height_px
+    return Sighting(bearing, width, int(blob.sum()), height)
 
 
 def _color_overlay(img, target_mask, target_blob, avoid_mask, avoid_blob, target_rgb, avoid_rgb):

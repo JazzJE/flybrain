@@ -31,9 +31,11 @@ The default target color is green (`#b6bf00`); the default avoid color is orange
 Color matching uses a hue window (`--color-hue-tolerance`, default 14 degrees) and minimum
 saturation/value thresholds. The live view highlights the selected green patch in green and
 the orange avoid region in orange. Seeing orange overrides target tracking and makes the dog turn
-away until the orange cue has been absent for `--lost-s` seconds. This is color matching, not
-object recognition: other objects with those colors can also trigger it. Custom hex colors are
-also drawn by the simulator, so the same settings can be explored with `--mock`.
+away. If the largest orange patch's bounding-box height exceeds 70% of the image height, the dog
+stops in place instead (`--stop-height`, default `0.70`). Below that threshold it turns away until
+orange has been absent for `--lost-s` seconds. This is color matching, not object recognition:
+other objects with those colors can also trigger it. Custom hex colors are also drawn by the
+simulator, so the same settings can be explored with `--mock`.
 
 The live view (http://127.0.0.1:8770/, `--http-port`) shows the camera image enlarged, with the
 selected target in **green**, the orange avoid cue in **orange**, and a white line straight ahead.
@@ -62,8 +64,8 @@ dog stop         # Ctrl-C to the program: the robot rests
 1. **See.** The camera sends a 240 x 240 JPEG of every frame (`AT+SAMPLE=-1`). It is turned
    upright (`--rotate`, 90 on our robot: the camera sits sideways in the mouth). Separate hue
    masks find the configured green target and orange avoid cue; nearby patches are joined. The
-   largest patch of each color gives its **direction** (+ = left, over a 60 degree field of
-   view) and width.
+   largest patch of each color gives its **direction** (+ = left), width and height as fractions
+   of the image. The robot stands when the orange patch is taller than 70% of the image.
 2. **Smooth.** Walking sways the camera with every step, so direction and width are averaged
    over about 0.6 s (`--smooth-s`).
 3. **Steer.** The direction goes into the pursuit circuit (`--brain`, default the

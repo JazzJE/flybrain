@@ -64,6 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--i-have-space", action="store_true", help="let the real robot walk")
     p.add_argument("--duration", type=float, default=0, help="stop after S seconds (0: never)")
     p.add_argument(
+        "--stop-height", type=float, default=0.70,
+        help="stop when the largest avoid-color patch is taller than this fraction of the image",
+    )
+    p.add_argument(
         "--brain",
         choices=BRAINS,
         default="connectome",
@@ -220,7 +224,11 @@ class Follower:
         )
         if self.searching:
             gait = search_gait(self.sight.bearing_deg)
-        if avoiding:
+        stopping = avoiding and self.avoid_sight.height_frac > a.stop_height
+        if stopping:
+            self.turn = 0.0
+            gait = "up"
+        elif avoiding:
             # Turn away from orange; if centered, go toward the visible green target side.
             side = self.avoid_sight.bearing_deg
             if abs(side) < 4.0:
@@ -235,10 +243,16 @@ class Follower:
         self.legs.want(gait, now, force=avoiding)
         self.seen = seen
         self.avoiding = avoiding
+        self.stopping = stopping
         return gait
 
     def describe(self, gait: str, sent: bool) -> list[str]:
         tail = "" if sent else "  (not sent)"
+        if self.stopping:
+            return [
+                f"orange patch height {self.avoid_sight.height_frac:.0%} > {self.a.stop_height:.0%} screen",
+                f"stopping in front of orange  ->  {gait}{tail}",
+            ]
         if self.avoiding:
             return [
                 f"orange avoid color at {self.avoid_sight.bearing_deg:+.1f} deg",
