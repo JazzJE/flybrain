@@ -47,7 +47,11 @@ def build_parser() -> argparse.ArgumentParser:
         prog=NAME, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     link = p.add_mutually_exclusive_group()  # the Flydeck contract: --mock, --port, --ble
-    link.add_argument("--mock", action="store_true", help="simulator: drawn target and camera")
+    link.add_argument(
+        "--mock",
+        action="store_true",
+        help="simulator: drawn target and camera (with --camera-port: the real camera, simulated robot)",
+    )
     link.add_argument("--port", metavar="PATH", help="the follower's USB serial port")
     link.add_argument(
         "--ble",
@@ -342,7 +346,7 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
 
     # ---- the camera
     if camera is None:
-        if a.mock:
+        if a.mock and not a.camera_port:  # --mock --camera-port: real camera, simulated robot
             from .sim import SimCamera, SimWorld
 
             camera = SimCamera(
