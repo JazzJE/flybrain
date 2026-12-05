@@ -699,10 +699,12 @@ def main():
 
     try:
         say("standing up", "arm low, claw shut")
+        fly["turning"] = True  # standing up swings the picture: run of 15:21 fired the loom on it
         cmd("kup")
         cmd("i 1 0")
         cmd(f"i 2 {CLAW_SHUT}")
         nap(2.5)  # camera exposure + stand
+        fly["turning"] = False
         lost, last_side, pan = 0, "R", 0
         strike = None  # the box at which the looming circuit fired during a walk
 
