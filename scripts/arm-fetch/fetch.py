@@ -169,6 +169,15 @@ ap.add_argument(
     "gyro = the same with a plain integrator",
 )
 ap.add_argument(
+    "--turn-sign",
+    type=int,
+    default=-1,
+    choices=[1, -1],
+    help="-1: a target right of the claw needs kvtL. Measured 2026-12-05 15:20: kvtR moved the "
+    "target right in the picture 2 of 2 times, kvtL left 2 of 2, and the 15:13 run's right "
+    "turns took the error from 45 to 177 px",
+)
+ap.add_argument(
     "--yaw-sign",
     type=int,
     choices=[1, -1],
@@ -391,7 +400,7 @@ def approach_fires(m, rng, n=20):
         w, sm, fired = 0.05, 0.05, None
         while w < 0.26 and fired is None:
             for k in range(23):
-                w += 0.004 if k < 8 else 0.0
+                w += 0.004  # one unbroken walk
                 sm += 0.1 / (LOOM_SMOOTH_S + 0.1) * (w + rng.gauss(0, 3 / 320) - sm)
                 out = m.step(*loom_inputs(sm, 0), 0.1 / args.loom_speedup)
                 if out.trigger and fired is None:
@@ -568,7 +577,7 @@ def viewer(reader, preview, loom):
                     fly["loom_t"] = now
             d = ImageDraw.Draw(img)
             d.rectangle(
-                [CLAW_X - X_TOL, GRAB_Y, CLAW_X + X_TOL, img.height - 1], outline=(68, 170, 255)
+                [CLAW_X - X_TOL, GRAB_Y - 6, CLAW_X + X_TOL, GRAB_Y], outline=(68, 170, 255)
             )
             where = "not seen" if box is None else f"x={(box[0] + box[2]) // 2} bottom={box[3]}"
             if args.record:
@@ -674,7 +683,9 @@ def main():
         """Where the target is in the compass frame: heading + camera direction + bearing."""
         if compass is not None:
             cam_deg = args.pan_sign * aim["pan"]  # the camera's angle, + = left
-            fly["target_heading"] = wrap_deg(fly["heading"] + cam_deg - err * DEG_PER_PX)
+            fly["target_heading"] = wrap_deg(
+                fly["heading"] + cam_deg - args.turn_sign * err * DEG_PER_PX
+            )
 
     def burst(gait, secs):
         state["moves"] += 1
@@ -693,6 +704,13 @@ def main():
         cmd(f"i 2 {CLAW_SHUT}")
         nap(2.5)  # camera exposure + stand
         lost, last_side, pan = 0, "R", 0
+        strike = None  # the box at which the looming circuit fired during a walk
+
+        def ready(box):
+            if loom is None:
+                return box[3] >= GRAB_Y and box[2] - box[0] >= args.grab_width
+            return time.monotonic() - fly["loom_t"] < 6.0  # the looming circuit fired
+
         rounds = {"n": 1, "t": time.monotonic()}
 
         def next_round(end):
@@ -730,7 +748,7 @@ def main():
                 if next_round("gave up"):
                     continue
                 break
-            box = state["box"]
+            box, strike = strike or state["box"], None
             if box is None:
                 lost += 1
                 if lost > 8:
@@ -764,18 +782,17 @@ def main():
                 state["moves"] += 1
                 nap(1.5)
                 continue
-            if loom is None:
-                ready = bottom >= GRAB_Y and wide >= args.grab_width
-            else:  # the looming circuit fired (or is above threshold) in the last 6 s
-                ready = time.monotonic() - fly["loom_t"] < 6.0
-            if ready and abs(err) <= X_TOL:
+            walking = state["phase"] == "walking"  # fired mid-walk: grab from the walk, no re-aim
+            if ready(box) and (walking or abs(err) <= X_TOL):
                 if args.grab == "pick":
                     say(
                         "grabbing",
                         f"Petoi pick [{args.strike}] (object {wide}px wide, bottom {bottom})",
                     )
                     cmd(f"i 0 {pan}")
-                    if args.step_in > 0:  # the pick closed 3 to 5 cm short (video of 14:28)
+                    if (
+                        args.step_in > 0 and loom is None
+                    ):  # the pick closed 3 to 5 cm short (video of 14:28)
                         say("grabbing", f"step in {args.step_in:.2f}s")
                         burst("kwkF", args.step_in)
                     cmd("kpick", timeout=15)  # pickF walks off; pick stays in place
@@ -822,8 +839,8 @@ def main():
                 nap(4)
                 break
             if abs(err) > X_TOL and args.aim == "body":
-                last_side = "L" if err < 0 else "R"
-                want = turn_step(brain, err)  # + = left
+                last_side = "L" if err * args.turn_sign < 0 else "R"
+                want = args.turn_sign * turn_step(brain, err)  # + = kvtL
                 # Run of 14:30 on 2026-12-05: sixteen 0.15 s bursts did not turn the dog at all,
                 # one 0.30 s burst moved the target 106 px (about 20 deg). So: dead time + rate.
                 secs = max(0.24, min(0.5, 0.15 + abs(want) / args.turn_dps))
@@ -858,7 +875,27 @@ def main():
                     f"forward: bottom {bottom}/{GRAB_Y}, width {wide}/{args.grab_width}px"
                     + ("" if loom is None else f", loom {fly['loom_drive']:.2f}"),
                 )
-                burst("kwkF", 0.3 if near else 0.8)
+                if loom is None:
+                    burst("kwkF", 0.3 if near else 0.8)
+                    continue
+                # One walk, no stop-and-look steps: the box grows steadily, which is what the
+                # looming circuit detects, and its firing goes straight into the pick.
+                state["moves"] += 1
+                cmd("kwkF")
+                t = time.monotonic()
+                # shortcut: 3 s cap per walk instead of edge detection; the dog is on a table
+                while not stop.is_set() and time.monotonic() - t < 3.0:
+                    b = state["box"]
+                    if b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > X_TOL:
+                        break
+                    if ready(b):
+                        strike = b
+                        break
+                    nap(0.05)
+                if strike is None:
+                    cmd("kup")
+                    nap(0.9)
+                    state["phase"] = "stopped walking"
     finally:
         stop.set()
         if not run.pop("logged", False):
