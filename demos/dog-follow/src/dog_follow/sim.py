@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .camera import FrameReader
+from .vision import hex_rgb
 
 FRAME = 240
 FOV_DEG = 60.0
@@ -129,7 +130,13 @@ class SimWorld:
         if 8.0 <= d <= 40.0 and abs(b) < FOV_DEG / 2:
             s.near += dt
 
-    def render(self, gait: str, rotate: int = 0, target_color=(235, 205, 35)) -> bytes:
+    def render(
+        self,
+        gait: str,
+        rotate: int = 0,
+        target_color=(235, 205, 35),
+        avoid_color=(182, 191, 0),
+    ) -> bytes:
         from PIL import Image, ImageDraw
 
         img = Image.new("RGB", (FRAME, FRAME), (150, 150, 155))
@@ -152,7 +159,7 @@ class SimWorld:
 
         draw_object(self.tx, self.ty, target_color, TARGET_W_CM, TARGET_H_CM)
         # Static green floor marker in the initial target path.
-        draw_object(12.0, 0.0, (182, 191, 0), 8.0, 8.0)
+        draw_object(12.0, 0.0, avoid_color, 8.0, 8.0)
         arr = np.asarray(img, dtype=np.int16)
         arr = arr + np.random.default_rng(int(self.t * 1000)).integers(-6, 7, arr.shape)
         img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
@@ -169,15 +176,24 @@ class SimCamera:
 
     port = "simulator"
 
-    def __init__(self, world: SimWorld, gait, rotate: int = 0, fps: float = 10.0):
+    def __init__(
+        self,
+        world: SimWorld,
+        gait,
+        rotate: int = 0,
+        fps: float = 10.0,
+        target_color=(207, 134, 89),
+        avoid_color=(182, 191, 0),
+    ):
         self.world, self.gait, self.rotate, self.fps = world, gait, rotate, fps
+        self.target_color, self.avoid_color = target_color, avoid_color
         self.reader = FrameReader()
         self.error: str | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def frame_line(self, gait: str) -> bytes:
-        jpeg = self.world.render(gait, self.rotate, target_color=(207, 134, 89))
+        jpeg = self.world.render(gait, self.rotate, self.target_color, self.avoid_color)
         obj = {
             "type": 1,
             "name": "SAMPLE",

@@ -17,6 +17,16 @@ class Sighting:
     pixels: int
 
 
+def hex_rgb(color: str) -> tuple[int, int, int]:
+    """Convert a #RRGGBB color, raising ValueError for malformed input."""
+    if len(color) != 7 or color[0] != "#":
+        raise ValueError("color must use #RRGGBB format")
+    try:
+        return tuple(int(color[i : i + 2], 16) for i in (1, 3, 5))
+    except ValueError as e:
+        raise ValueError("color must use #RRGGBB format") from e
+
+
 def find_yellow(
     jpeg: bytes, a, debug_path: Path | None = None, out: dict | None = None
 ) -> Sighting | None:
@@ -69,7 +79,7 @@ def find_colors(
     val_min = a.color_val_min
 
     def mask_for(hex_color: str) -> np.ndarray:
-        rgb = tuple(int(hex_color[i : i + 2], 16) for i in (1, 3, 5))
+        rgb = hex_rgb(hex_color)
         center = colorsys.rgb_to_hsv(*(channel / 255 for channel in rgb))[0] * 360
         delta = np.abs(hue - center)
         delta = np.minimum(delta, 360 - delta)

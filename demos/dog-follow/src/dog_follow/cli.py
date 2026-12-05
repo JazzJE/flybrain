@@ -29,9 +29,17 @@ from pathlib import Path
 from flybrain_demo_api import status
 
 from .steer import BRAINS, Legs, Smoother, choose_gait, make_brain, search_gait
-from .vision import find_colors
+from .vision import find_colors, hex_rgb
 
 NAME = "dog-follow"
+
+
+def color_arg(value: str) -> str:
+    try:
+        hex_rgb(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from e
+    return value.lower()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -91,8 +99,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     col = p.add_argument_group("color detection")
-    col.add_argument("--target-color", default="#cf8659", help="hex color to follow")
-    col.add_argument("--avoid-color", default="#b6bf00", help="hex color that triggers avoidance")
+    col.add_argument("--target-color", type=color_arg, default="#cf8659", help="hex color to follow")
+    col.add_argument(
+        "--avoid-color", type=color_arg, default="#b6bf00", help="hex color that triggers avoidance"
+    )
     col.add_argument(
         "--color-hue-tolerance", type=float, default=14.0,
         help="hue tolerance around each color, in degrees",
@@ -265,7 +275,15 @@ def benchmark(a) -> int:
                 t = i * dt
                 w.step(dt, legs.current)
                 sight, avoid = (
-                    find_colors(w.render(legs.current, a.rotate, target_color=(207, 134, 89)), a)
+                    find_colors(
+                        w.render(
+                            legs.current,
+                            a.rotate,
+                            target_color=hex_rgb(a.target_color),
+                            avoid_color=hex_rgb(a.avoid_color),
+                        ),
+                        a,
+                    )
                     if t >= 0.5
                     else (None, None)
                 )
@@ -317,7 +335,13 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
         if a.mock:
             from .sim import SimCamera, SimWorld
 
-            camera = SimCamera(SimWorld(seed=a.seed), lambda: sent_gait[0], rotate=a.rotate)
+            camera = SimCamera(
+                SimWorld(seed=a.seed),
+                lambda: sent_gait[0],
+                rotate=a.rotate,
+                target_color=hex_rgb(a.target_color),
+                avoid_color=hex_rgb(a.avoid_color),
+            )
         else:
             from fly_pursuit import usbcam
 
