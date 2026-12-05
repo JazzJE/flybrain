@@ -706,7 +706,7 @@ def main():
         nap(secs)
         cmd("kup")
         cmd(f"i 0 {aim['pan']}")
-        nap(0.9)  # let the camera settle before the next look
+        nap(0.6)  # let the camera settle before the next look (0.9 until 15:40)
         fly["turning"] = False
 
     try:
@@ -814,20 +814,31 @@ def main():
             box = state["box"]
             if box is None:
                 lost += 1
-                if lost > 8:
-                    side, secs = last_side, 0.6
+                if lost > 3:
+                    side = last_side
                     if fly["target_heading"] is not None:
                         want = wrap_deg(fly["target_heading"] - fly["heading"])  # + = left
                         if abs(want) > 10:  # nearly ahead and still unseen: fall back to side
                             side = "L" if want > 0 else "R"
-                            secs = max(0.24, min(0.6, 0.15 + abs(want) / args.turn_dps))
                         say(
                             f"searching [{args.search}]",
                             f"remembered {want:+.0f} deg: turning {side}",
                         )
                     else:
                         say("searching", f"turning {last_side} to look")
-                    burst(f"kvt{side}", secs)
+                    # One unbroken turn that ends the moment the target is in view (was 0.6 s
+                    # bursts with a 2.7 s look between them). shortcut: 4 s cap, about one turn
+                    state["moves"] += 1
+                    fly["turning"] = True
+                    cmd(f"kvt{side}")
+                    t = time.monotonic()
+                    while state["box"] is None and time.monotonic() - t < 4.0:
+                        if nap(0.05):
+                            break
+                    cmd("kup")
+                    cmd(f"i 0 {aim['pan']}")
+                    nap(0.6)
+                    fly["turning"] = False
                     lost = 0
                 nap(0.2)
                 continue
@@ -854,7 +865,7 @@ def main():
                 want = args.turn_sign * turn_step(brain, err)  # + = kvtL
                 # Run of 14:30 on 2026-12-05: sixteen 0.15 s bursts did not turn the dog at all,
                 # one 0.30 s burst moved the target 106 px (about 20 deg). So: dead time + rate.
-                secs = max(0.24, min(0.5, 0.15 + abs(want) / args.turn_dps))
+                secs = max(0.24, min(0.8, 0.15 + abs(want) / args.turn_dps))
                 side = "L" if want > 0 else "R"
                 run["aim_errors_px"].append(round(err))
                 say(
