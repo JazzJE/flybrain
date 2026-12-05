@@ -35,4 +35,3 @@ dist/
 # XIAO Wi-Fi credentials
 firmware/xiao-esp32s3/xiao_cam/wifi_secrets.h
 scripts/arm-fetch/runs.jsonl
-scripts/arm-fetch/valence.json

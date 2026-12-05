@@ -15,9 +15,11 @@ Fly circuits (FlyWire connectome packs), each with --seed'd shuffled / random wi
             the target's direction in that frame, so a lost target is searched for that way
 STOP on the live page (or s / space / Esc; Ctrl-C in the terminal does the same): no further
 command is sent, the dog stands, straightens the head, lowers the arm, shuts the claw and rests.
-Dopamine buttons on the live page (or keys r / p): reward raises the target's valence and the
-pursuit circuit's arousal; punish makes the target aversive: the dog turns away and does not
-grab it. The valence per target colour is kept in scripts/arm-fetch/valence.json.
+Dopamine buttons on the live page (or keys r / p). They act on the target and on what the dog
+did in the last few seconds: reward raises the target's valence (and the pursuit circuit's
+arousal) and the vigor of the recent action (longer walks toward it, stronger turns, earlier
+grab); punish lowers them, and a punished target is aversive: the dog turns away and does not
+grab it. Nothing is saved: every run starts neutral.
 Every run appends one line to scripts/arm-fetch/runs.jsonl (brain, moves, aim errors, how it ended).
 
 Tried on a Bittle X+Arm (B10_250622) on a table, 2026-12-05, with a XIAO ESP32-S3 Sense camera
@@ -322,16 +324,7 @@ def wrap_deg(d):
     return (d + 180.0) % 360.0 - 180.0
 
 
-VALENCE_FILE = __file__.replace("fetch.py", "valence.json")
 AVOID_BELOW = -0.3  # valence under this: the target is aversive
-
-
-def load_valence():
-    try:
-        with open(VALENCE_FILE) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
 
 
 TARGET = "#b4c06a"  # the yellow-green cylinder, hue ~68
@@ -353,11 +346,31 @@ background:#b33;color:#fff;border:0;border-radius:6px">Bad: avoid it (p)</button
 <p><button onclick="fetch('/stop',{method:'POST'})" style="font:bold 22px system-ui;padding:12px 60px;
 background:#e00;color:#fff;border:0;border-radius:6px">STOP (s, space or Esc)</button></p>
 <img src="/stream" style="width:min(96vw,900px)">
-<script>onkeydown=e=>{const k={r:'reward',p:'punish',s:'stop',' ':'stop',Escape:'stop'}[e.key];
+<script>onkeydown=e=>{if(e.repeat)return;const k={r:'reward',p:'punish',s:'stop',' ':'stop',Escape:'stop'}[e.key];
 if(k){e.preventDefault();fetch('/'+k,{method:'POST'})}}</script></body>"""
 
 state = {"phase": "starting", "doing": "", "moves": 0, "seen": None, "box": None, "loom": None}
-memory = load_valence()
+memory = {}  # target colour -> valence; starts neutral on every run (nothing is saved)
+# What dopamine acts on besides the target: how hard the dog does each kind of action.
+# 1 = as tuned; reward within a few seconds of an action raises it, punishment lowers it.
+vigor = {"turn": 1.0, "walk": 1.0, "grab": 1.0}
+recent: list[tuple[float, str]] = []  # (time, action) of the last moves: the eligibility trace
+TRACE_S, VIGOR_STEP, VIGOR_MIN, VIGOR_MAX = 3.0, 0.3, 0.5, 1.6
+
+
+def did(action):
+    recent.append((time.monotonic(), action))
+    del recent[:-20]
+
+
+def eligibility(now):
+    """How much each action is to credit or blame: 1 just after it, fading over TRACE_S."""
+    e = dict.fromkeys(vigor, 0.0)
+    for t, action in recent:
+        e[action] = max(e[action], math.exp(-(now - t) / TRACE_S))
+    return e
+
+
 fly = {"loom_drive": 0.0, "loom_t": -1e9, "heading": 0.0, "target_heading": None, "events": []}
 
 
@@ -367,21 +380,30 @@ def valence():
 
 def dopamine(good):
     """Reward (PAM-like) pulls the target's valence toward +1, punishment (PPL1-like) toward -1;
-    a punishment from neutral makes the target aversive at once."""
+    a punishment from neutral makes the target aversive at once. Both also act on what the dog
+    just did (three-factor rule: change = dopamine x eligibility): a reward while it walks up
+    to the target makes the next walks longer, one after a turn makes turns stronger, one after
+    a grab makes it grab sooner; a punishment does the opposite."""
     v = valence()
     v = v + 0.4 * (1 - v) if good else v - 0.6 * (1 + v)
     memory[TARGET] = round(v, 3)
-    with open(VALENCE_FILE, "w") as f:
-        json.dump(memory, f, indent=1)
+    for action, e in eligibility(time.monotonic()).items():
+        step = VIGOR_STEP * e * (1 if good else -1)
+        vigor[action] = round(min(VIGOR_MAX, max(VIGOR_MIN, vigor[action] + step)), 2)
+    fly["width"] = None  # a jump in grab vigor must not look like a loom: start afresh
     fly["events"].append(
         {
             "t": time.strftime("%H:%M:%S"),
             "good": good,
             "phase": state["phase"],
             "valence": memory[TARGET],
+            "vigor": dict(vigor),
         }
     )
-    say("dopamine" if good else "punished", f"valence of the target now {memory[TARGET]:+.2f}")
+    say(
+        "dopamine" if good else "punished",
+        f"valence {memory[TARGET]:+.2f}  " + "  ".join(f"{k} x{v:.2f}" for k, v in vigor.items()),
+    )
 
 
 def arousal():
@@ -422,7 +444,8 @@ def viewer(reader, preview, loom):
                 fly["width"] = None
                 fly["loom_drive"] = 0.0
             elif loom is not None:  # the looming circuit sees every frame, sped up (--loom-speedup)
-                width = (box[2] - box[0]) / img.width
+                # grab vigor: after a rewarded grab the same object counts as larger
+                width = (box[2] - box[0]) / img.width * vigor["grab"]
                 if fly.get("width") is None:
                     loom.reset()
                     fly["width"] = width
@@ -454,7 +477,9 @@ def viewer(reader, preview, loom):
                 [
                     f"NOW: {state['phase'].upper()}  {state['doing']}",
                     f"target: {where}   moves {state['moves']}/{MAX_MOVES}",
-                    f"valence {valence():+.2f}  arousal {arousal():.2f}  "
+                    f"valence {valence():+.2f}  "
+                    + " ".join(f"{k} x{v:.2f}" for k, v in vigor.items())
+                    + f"  arousal {arousal():.2f}  "
                     f"loom {fly['loom_drive']:.2f}  heading {fly['heading']:+.0f}"
                     + (
                         ""
@@ -546,6 +571,10 @@ def main():
     def burst(gait, secs):
         state["moves"] += 1
         fly["turning"] = gait.startswith("kvt")
+        action = "turn" if fly["turning"] else "walk" if gait == "kwkF" else None
+        if action:  # dopamine-learned vigor; capped: the dog is on a table
+            secs = min(1.0, secs * vigor[action])
+            did(action)
         cmd(gait)
         nap(secs)
         cmd("kup")
@@ -559,7 +588,7 @@ def main():
         cmd("i 1 0")
         cmd(f"i 2 {CLAW_SHUT}")
         nap(2.5)  # camera exposure + stand
-        lost, last_side, pan = 0, "R", 0
+        lost, last_side, pan, away = 0, "R", 0, None
         rounds = {"n": 1, "t": time.monotonic()}
 
         def next_round(end):
@@ -577,6 +606,7 @@ def main():
                             "seconds": round(now - rounds["t"], 1),
                             "dopamine": fly["events"],
                             "valence_end": valence(),
+                            "vigor_end": dict(vigor),
                         }
                     )
                     + "\n"
@@ -599,11 +629,14 @@ def main():
                 break
             box = state["box"]
             avoid = valence() < AVOID_BELOW
+            if not avoid:
+                away = None
             if box is None:
                 lost += 1
                 if lost > 8 and avoid:
                     say("avoided", "the aversive target is out of sight")
                     run["end"] = "avoided"
+                    away = None
                     if next_round("avoided"):
                         lost = 0
                         continue
@@ -635,16 +668,21 @@ def main():
                     say("avoiding", f"backing off ({wide}px wide, valence {valence():+.2f})")
                     burst("kbk", 0.8)
                 else:
-                    want = turn_step(brain, -err, arousal())  # mirrored target: turn away
-                    side = "L" if want > 0 else "R"
+                    # Mirrored target: the brain turns away. The first choice is kept until the
+                    # target is out of sight: choosing anew each look, the dog wobbled left and
+                    # right in place (robot run of 14:57 on 2026-12-05).
+                    if away is None:
+                        away = "L" if turn_step(brain, -err, arousal()) > 0 else "R"
+                    side, want = away, 20.0
                     say("avoiding", f"turning {'left' if side == 'L' else 'right'} away from it")
                     burst(f"kvt{side}", max(0.3, min(0.6, 0.15 + abs(want) / args.turn_dps)))
                 continue
             if loom is None:
-                ready = bottom >= GRAB_Y and wide >= args.grab_width
+                ready = bottom >= GRAB_Y and wide * vigor["grab"] >= args.grab_width
             else:  # the looming circuit fired (or is above threshold) in the last 6 s
                 ready = time.monotonic() - fly["loom_t"] < 6.0
             if ready and abs(err) <= X_TOL:
+                did("grab")
                 if args.grab == "pick":
                     say(
                         "grabbing",
@@ -721,6 +759,7 @@ def main():
                     cmd("i 0 0")
                 else:  # positive pan = head left; 0.15 deg/px is a bit under the 60deg/320px fov
                     pan = aim["pan"] = aim_step(brain, pan, err, arousal())
+                    did("turn")
                     state["moves"] += 1
                     run["aim_errors_px"].append(round(err))
                     say(f"aiming head [{args.brain}]", f"to {pan} deg: target {err:+.0f}px off")
@@ -743,6 +782,7 @@ def main():
                 seconds=round(time.monotonic() - t0, 1),
                 dopamine=fly["events"],
                 valence_end=valence(),
+                vigor_end=dict(vigor),
             )
             with open(RUNS, "a") as f:
                 f.write(json.dumps(run) + "\n")
