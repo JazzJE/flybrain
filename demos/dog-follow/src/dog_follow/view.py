@@ -10,7 +10,7 @@ import threading
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>dog-follow camera</title>
 <body style="margin:0;background:#111;color:#ddd;font:14px system-ui;text-align:center">
-<p>What the follower sees. <b style="color:#f0f">Magenta</b>: orange target.
+<p>What the follower sees. <b style="color:#ff914b">Orange</b>: selected target.
 <b style="color:#0f0">Green</b>: avoid-color pixels.</p>
 <img src="/stream" style="width:min(96vw,720px);image-rendering:pixelated">
 </body>"""
@@ -73,7 +73,7 @@ class Preview:
         d.line([(big.width // 2, 0), (big.width // 2, big.height)], fill=(255, 255, 255), width=1)
         if box is not None:
             x0, y0, x1, y1 = box
-            d.rectangle([x0 * k, y0 * k, (x1 + 1) * k, (y1 + 1) * k], outline=(255, 0, 255), width=3)
+            d.rectangle([x0 * k, y0 * k, (x1 + 1) * k, (y1 + 1) * k], outline=(255, 145, 75), width=3)
         if avoid_box is not None:
             x0, y0, x1, y1 = avoid_box
             d.rectangle([x0 * k, y0 * k, (x1 + 1) * k, (y1 + 1) * k], outline=(0, 255, 0), width=3)

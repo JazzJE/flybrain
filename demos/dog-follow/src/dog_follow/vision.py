@@ -134,7 +134,7 @@ def _color_overlay(img, target_mask, target_blob, avoid_mask, avoid_blob):
     rgb[target_mask] = (rgb[target_mask] * 0.4 + np.array([0, 100, 255]) * 0.6).astype(np.uint8)
     rgb[avoid_mask] = (rgb[avoid_mask] * 0.4 + np.array([0, 255, 0]) * 0.6).astype(np.uint8)
     if target_blob is not None:
-        rgb[target_blob] = (255, 0, 255)
+        rgb[target_blob] = (255, 145, 75)
     if avoid_blob is not None:
         rgb[avoid_blob] = (0, 255, 0)
     return Image.fromarray(rgb)

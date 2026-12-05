@@ -29,14 +29,14 @@ uv run flybrain-bittle ble-run -- uv run dog-follow --ble Bittle05 --i-have-spac
 
 The default target color is orange (`#cf8659`); the default avoid color is green (`#b6bf00`).
 Color matching uses a hue window (`--color-hue-tolerance`, default 14 degrees) and minimum
-saturation/value thresholds. The live view highlights the selected orange patch in magenta and
+saturation/value thresholds. The live view highlights the selected orange patch in orange and
 the green avoid region in green. Seeing green overrides target tracking and makes the dog turn
 away until the green cue has been absent for `--lost-s` seconds. This is color matching, not
 object recognition: other objects with those colors can also trigger it. Custom hex colors are
 also drawn by the simulator, so the same settings can be explored with `--mock`.
 
 The live view (http://127.0.0.1:8770/, `--http-port`) shows the camera image enlarged, with the
-orange target in **magenta**, the green avoid cue in **green**, and a white line straight ahead.
+selected target in **orange**, the green avoid cue in **green**, and a white line straight ahead.
 The text overlay shows the target bearing and width or the avoidance turn, plus the gait. In
 Flydeck the card is "Dog follow".
 
