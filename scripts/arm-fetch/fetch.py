@@ -48,6 +48,18 @@ ap.add_argument(
     help="seconds a brain's turn rate is applied per look. 0.13 makes the proportional baseline "
     "move the head 0.8 of the error, the same as the rule's 0.15 deg/px; all brains share it",
 )
+ap.add_argument(
+    "--pan-sign",
+    type=int,
+    choices=[1, -1],
+    default=-1,
+    help="-1: a positive head command turns this camera to the RIGHT. Measured 2026-12-05 from a "
+    "recorded run: four head steps of +15..+22 deg each moved the scene 40..84 px to the left. "
+    "With +1 (the first version) the head turned away from the target every time",
+)
+ap.add_argument(
+    "--record", metavar="DIR", help="save every raw camera frame and every live-view frame there"
+)
 ap.add_argument("--sim", action="store_true", help="aim at simulated targets, no robot, and exit")
 args = ap.parse_args()
 DOG, CAM = args.dog, args.cam
@@ -78,7 +90,7 @@ def aim_step(brain, pan, err_px):
         step, dt = 0.0, 0.01
         for _ in range(round(args.aim_s / dt)):
             step += math.degrees(brain.step(bearing, dt).turn) * dt
-    return max(-PAN_LIMIT, min(PAN_LIMIT, round(pan + step)))
+    return max(-PAN_LIMIT, min(PAN_LIMIT, round(pan + args.pan_sign * step)))
 
 
 def simulate(n=200, max_steps=12):
@@ -88,12 +100,12 @@ def simulate(n=200, max_steps=12):
         rng, ok, looks, final = random.Random(1), 0, [], []
         brain = make_brain(name, args.seed)
         for _ in range(n):
-            target, pan = rng.uniform(-25, 25), 0
+            target, pan = rng.uniform(-25, 25), 0  # pan here = camera angle, + = left
             for k in range(1, max_steps + 1):
                 err = -(target - pan) / DEG_PER_PX + rng.gauss(0, 2)
                 if abs(err) <= X_TOL:
                     break
-                pan = aim_step(brain, pan, err)
+                pan = args.pan_sign * aim_step(brain, args.pan_sign * pan, err)
             hit = abs(target - pan) / DEG_PER_PX <= X_TOL
             ok += hit
             looks.append(k)
@@ -131,6 +143,7 @@ def look(reader):
     jpeg, _ = reader.latest()
     if jpeg is None:
         return None, None
+    state["jpeg"] = jpeg
     out = {}
     find_colors(jpeg, a, out=out)
     return out.get("overlay"), out.get("box")
@@ -146,6 +159,15 @@ def viewer(reader, preview):
                 [CLAW_X - X_TOL, GRAB_Y, CLAW_X + X_TOL, img.height - 1], outline=(68, 170, 255)
             )
             where = "not seen" if box is None else f"x={(box[0] + box[2]) // 2} bottom={box[3]}"
+            if args.record:
+                n = state["n"] = state.get("n", 0) + 1
+                with open(f"{args.record}/raw-{n:05d}.jpg", "wb") as f:
+                    f.write(state["jpeg"])
+                shot = img.copy()
+                ImageDraw.Draw(shot).text(
+                    (4, 4), f"{state['phase']} {state['doing']} | {where}", fill=(255, 255, 0)
+                )
+                shot.save(f"{args.record}/view-{n:05d}.jpg")
             preview.push(
                 img,
                 box,
@@ -236,8 +258,9 @@ def main():
             if abs(err) > X_TOL:
                 last_side = "R" if err > 0 else "L"
                 if abs(pan) >= 35:  # head turned far: turn the body that way, head back to centre
-                    say("turning body", f"{'right' if pan < 0 else 'left'}, head was at {pan} deg")
-                    burst("kvtR" if pan < 0 else "kvtL", 0.4)
+                    left = pan * args.pan_sign > 0  # which way the camera is looking
+                    say("turning body", f"{'left' if left else 'right'}, head was at {pan} deg")
+                    burst("kvtL" if left else "kvtR", 0.4)
                     pan = aim["pan"] = 0
                     cmd("i 0 0")
                 else:  # positive pan = head left; 0.15 deg/px is a bit under the 60deg/320px fov
