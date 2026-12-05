@@ -47,29 +47,52 @@ def test_sees_the_drawn_target_on_the_correct_side():
     assert near.width_frac > far.width_frac
 
 
-def test_mock_orange_patch_exceeds_stop_height():
+def test_mock_green_target_exceeds_stop_height_when_near():
     a = build_parser().parse_args(["--mock"])
     w = SimWorld()
-    _, orange = find_colors(
+    w.tx, w.ty = 9.0, 0.0
+    green, _ = find_colors(
         w.render("up", a.rotate, hex_rgb(a.target_color), hex_rgb(a.avoid_color)), a
     )
-    assert orange is not None and orange.height_frac > a.stop_height
+    assert green is not None and green.height_frac > a.stop_height
 
 
-def test_follower_stops_when_orange_patch_exceeds_height(monkeypatch):
+def test_follower_stops_when_green_target_exceeds_height(monkeypatch):
+    from dog_follow.cli import Follower
+    from dog_follow.vision import Sighting
+
+    class Brain:
+        def reset(self):
+            pass
+
+        def step(self, bearing, dt):
+            return SimpleNamespace(turn=0.0)
+
+    monkeypatch.setattr("dog_follow.cli.make_brain", lambda _: Brain())
+    sent = []
+    legs = Legs(SimpleNamespace(skill=lambda gait, wait: sent.append(gait)), 1.0)
+    legs.want("wkF", 0.0)
+    follower = Follower(build_parser().parse_args(["--mock"]), legs)
+
+    gait = follower.step(Sighting(0.0, 0.5, 1000, 0.71), None, 1.0, 0.1)
+
+    assert gait == "up"
+    assert sent == ["wkF", "up"]
+
+
+def test_large_orange_patch_still_turns_away(monkeypatch):
     from dog_follow.cli import Follower
     from dog_follow.vision import Sighting
 
     monkeypatch.setattr("dog_follow.cli.make_brain", lambda _: None)
     sent = []
     legs = Legs(SimpleNamespace(skill=lambda gait, wait: sent.append(gait)), 1.0)
-    legs.want("wkF", 0.0)
     follower = Follower(build_parser().parse_args(["--mock"]), legs)
 
-    gait = follower.step(None, Sighting(0.0, 0.5, 1000, 0.71), 1.0, 0.1)
+    gait = follower.step(None, Sighting(10.0, 0.9, 1000, 0.9), 1.0, 0.1)
 
-    assert gait == "up"
-    assert sent == ["wkF", "up"]
+    assert gait == "vtR"
+    assert sent == ["vtR"]
 
 
 def test_biggest_blob_picks_the_largest_region():

@@ -69,7 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--duration", type=float, default=0, help="stop after S seconds (0: never)")
     p.add_argument(
         "--stop-height", type=float, default=0.70,
-        help="stop when the largest avoid-color patch is taller than this fraction of the image",
+        help="stop when the largest target-color patch is taller than this fraction of the image",
     )
     p.add_argument(
         "--brain",
@@ -203,6 +203,7 @@ class Follower:
         self.avoid_sight = None
         self.last_avoid = -1e9
         self.sight = None  # smoothed
+        self.raw_sight = None  # latest unsmoothed target size for the stop threshold
         self.turn: float | None = None
         self.searching = False
 
@@ -214,6 +215,7 @@ class Follower:
                 self.smooth.reset()
                 self.brain.reset()
             self.sight = self.smooth.add(raw, dt)
+            self.raw_sight = raw
             self.last_seen = now
         if avoid_raw is not None:
             self.avoid_sight = avoid_raw
@@ -233,7 +235,7 @@ class Follower:
         )
         if self.searching:
             gait = search_gait(self.sight.bearing_deg)
-        stopping = avoiding and self.avoid_sight.height_frac > a.stop_height
+        stopping = seen and self.raw_sight.height_frac > a.stop_height
         if stopping:
             self.turn = 0.0
             gait = "up"
@@ -259,8 +261,8 @@ class Follower:
         tail = "" if sent else "  (not sent)"
         if self.stopping:
             return [
-                f"orange patch height {self.avoid_sight.height_frac:.0%} > {self.a.stop_height:.0%} screen",
-                f"stopping in front of orange  ->  {gait}{tail}",
+                f"green target height {self.raw_sight.height_frac:.0%} > {self.a.stop_height:.0%} screen",
+                f"stopping in front of green  ->  {gait}{tail}",
             ]
         if self.avoiding:
             return [

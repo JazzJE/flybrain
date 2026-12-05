@@ -157,7 +157,7 @@ class SimWorld:
                 d.rectangle([xc - w / 2, bottom - h, xc + w / 2, bottom], fill=color)
 
         draw_object(self.tx, self.ty, target_color, TARGET_W_CM, TARGET_H_CM)
-        # Keep orange clear of the green target and size it to exercise the stop threshold.
+        # Keep the orange avoid patch clear of the green target.
         draw_object(12.0, 10.0, avoid_color, 8.0, 10.0)
         arr = np.asarray(img, dtype=np.int16)
         arr = arr + np.random.default_rng(int(self.t * 1000)).integers(-6, 7, arr.shape)
