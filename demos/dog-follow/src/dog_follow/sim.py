@@ -1,6 +1,6 @@
 """The simulator (``--mock``): a drawn target, avoid patch, and camera.
 
-A follower and orange target share a flat floor. A green patch in the target's path exercises
+A follower and green target share a flat floor. An orange patch in the target's path exercises
 avoidance. The camera draws the scene in the same 240 x 240 JPEG format as the real one, so the
 whole pipeline (color detection, smoothing, circuit, gaits) runs unchanged.
 The follower moves by the gait it was last sent.
@@ -158,7 +158,7 @@ class SimWorld:
                 d.rectangle([xc - w / 2, bottom - h, xc + w / 2, bottom], fill=color)
 
         draw_object(self.tx, self.ty, target_color, TARGET_W_CM, TARGET_H_CM)
-        # Offset the green marker so it is visible beside, rather than occluding, the target.
+        # Offset the orange marker so it is visible beside, rather than occluding, the target.
         draw_object(12.0, 4.5, avoid_color, 8.0, 8.0)
         arr = np.asarray(img, dtype=np.int16)
         arr = arr + np.random.default_rng(int(self.t * 1000)).integers(-6, 7, arr.shape)
@@ -182,8 +182,8 @@ class SimCamera:
         gait,
         rotate: int = 0,
         fps: float = 10.0,
-        target_color=(207, 134, 89),
-        avoid_color=(182, 191, 0),
+        target_color=(182, 191, 0),
+        avoid_color=(207, 134, 89),
     ):
         self.world, self.gait, self.rotate, self.fps = world, gait, rotate, fps
         self.target_color, self.avoid_color = target_color, avoid_color

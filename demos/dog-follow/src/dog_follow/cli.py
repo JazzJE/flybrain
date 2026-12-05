@@ -1,4 +1,4 @@
-"""dog-follow: a Bittle follows an orange target and turns away from green.
+"""dog-follow: a Bittle follows a green target and turns away from orange.
 
 The camera (Grove Vision AI V2) is plugged into the laptop by its own USB-C cable; the follower
 is driven over Bluetooth or USB. Orange is the target hue and green is an avoidance cue by default.
@@ -8,7 +8,7 @@ is driven over Bluetooth or USB. Orange is the target hue and green is an avoida
     uv run dog-follow --watch --open                    # real camera, no robot: check the colour
     uv run flybrain-bittle ble-run -- uv run dog-follow --ble Bittle05 --i-have-space --open
 
-Each loop (10 a second): find the biggest orange and green patches -> target direction and width ->
+Each loop (10 a second): find the biggest green and orange patches -> target direction and width ->
 smooth them (walking sways the camera) -> the fly's pursuit circuit turns the direction into a
 turn command -> the turn command and the width pick a gait (stand, crawl, walk, curve, turn in
 place). When the target leaves the picture the follower turns toward where it was last seen
@@ -99,9 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     col = p.add_argument_group("color detection")
-    col.add_argument("--target-color", type=color_arg, default="#cf8659", help="hex color to follow")
+    col.add_argument("--target-color", type=color_arg, default="#b6bf00", help="hex color to follow")
     col.add_argument(
-        "--avoid-color", type=color_arg, default="#b6bf00", help="hex color that triggers avoidance"
+        "--avoid-color", type=color_arg, default="#cf8659", help="hex color that triggers avoidance"
     )
     col.add_argument(
         "--color-hue-tolerance", type=float, default=14.0,
@@ -194,7 +194,7 @@ class Follower:
         self.searching = False
 
     def step(self, raw, avoid_raw, now: float, dt: float) -> str:
-        """Update from fresh orange target and green avoid sightings, if any."""
+        """Update from fresh green target and orange avoid sightings, if any."""
         a = self.a
         if raw is not None:
             if now - self.last_seen > a.lost_s:
@@ -221,11 +221,16 @@ class Follower:
         if self.searching:
             gait = search_gait(self.sight.bearing_deg)
         if avoiding:
-            # Turn away from green; if centered, favor the orange target side, else turn left.
+            # Turn away from orange; if centered, go toward the visible green target side.
             side = self.avoid_sight.bearing_deg
             if abs(side) < 4.0:
-                side = self.sight.bearing_deg if seen and abs(self.sight.bearing_deg) >= 4.0 else -1.0
-            self.turn = -math.copysign(120.0, side)
+                self.turn = (
+                    math.copysign(120.0, self.sight.bearing_deg)
+                    if seen and abs(self.sight.bearing_deg) >= 4.0
+                    else 120.0
+                )
+            else:
+                self.turn = -math.copysign(120.0, side)
             gait = "vtL" if self.turn > 0 else "vtR"
         self.legs.want(gait, now, force=avoiding)
         self.seen = seen
@@ -236,7 +241,7 @@ class Follower:
         tail = "" if sent else "  (not sent)"
         if self.avoiding:
             return [
-                f"green avoid color at {self.avoid_sight.bearing_deg:+.1f} deg",
+                f"orange avoid color at {self.avoid_sight.bearing_deg:+.1f} deg",
                 f"turning away {self.turn:+.0f} deg/s  ->  {gait}{tail}",
             ]
         if self.seen:

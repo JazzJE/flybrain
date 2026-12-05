@@ -10,8 +10,8 @@ import threading
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>dog-follow camera</title>
 <body style="margin:0;background:#111;color:#ddd;font:14px system-ui;text-align:center">
-<p>What the follower sees. <b style="color:#ff914b">Orange</b>: selected target.
-<b style="color:#0f0">Green</b>: avoid-color pixels.</p>
+<p>What the follower sees. <b style="color:#b6bf00">Green</b>: pursuit target.
+<b style="color:#cf8659">Orange</b>: avoid-color pixels.</p>
 <img src="/stream" style="width:min(96vw,720px);image-rendering:pixelated">
 </body>"""
 
@@ -73,10 +73,10 @@ class Preview:
         d.line([(big.width // 2, 0), (big.width // 2, big.height)], fill=(255, 255, 255), width=1)
         if box is not None:
             x0, y0, x1, y1 = box
-            d.rectangle([x0 * k, y0 * k, (x1 + 1) * k, (y1 + 1) * k], outline=(255, 145, 75), width=3)
+            d.rectangle([x0 * k, y0 * k, (x1 + 1) * k, (y1 + 1) * k], outline=(182, 191, 0), width=3)
         if avoid_box is not None:
             x0, y0, x1, y1 = avoid_box
-            d.rectangle([x0 * k, y0 * k, (x1 + 1) * k, (y1 + 1) * k], outline=(0, 255, 0), width=3)
+            d.rectangle([x0 * k, y0 * k, (x1 + 1) * k, (y1 + 1) * k], outline=(207, 134, 89), width=3)
         d.rectangle([0, 0, big.width, 18 * len(lines) + 8], fill=(0, 0, 0))
         for i, line in enumerate(lines):
             d.text((8, 5 + 18 * i), line, fill=(255, 255, 255))

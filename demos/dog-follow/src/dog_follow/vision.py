@@ -1,4 +1,4 @@
-"""Find the orange target and green avoid zone by their color in camera frames."""
+"""Find the configured pursuit target and avoid color in camera frames."""
 
 from __future__ import annotations
 
@@ -91,7 +91,15 @@ def find_colors(
     target = _sighting(target_blob, img.width, a.camera_fov)
     avoid = _sighting(avoid_blob, img.width, a.camera_fov)
     if debug_path is not None or out is not None:
-        over = _color_overlay(img, target_mask, target_blob, avoid_mask, avoid_blob)
+        over = _color_overlay(
+            img,
+            target_mask,
+            target_blob,
+            avoid_mask,
+            avoid_blob,
+            hex_rgb(a.target_color),
+            hex_rgb(a.avoid_color),
+        )
         if debug_path is not None:
             over.save(debug_path)
         if out is not None:
@@ -127,16 +135,16 @@ def _sighting(blob: np.ndarray | None, width_px: int, fov: float) -> Sighting | 
     return Sighting(bearing, width, int(blob.sum()))
 
 
-def _color_overlay(img, target_mask, target_blob, avoid_mask, avoid_blob):
+def _color_overlay(img, target_mask, target_blob, avoid_mask, avoid_blob, target_rgb, avoid_rgb):
     from PIL import Image
 
     rgb = np.asarray(img).copy()
-    rgb[target_mask] = (rgb[target_mask] * 0.4 + np.array([0, 100, 255]) * 0.6).astype(np.uint8)
-    rgb[avoid_mask] = (rgb[avoid_mask] * 0.4 + np.array([0, 255, 0]) * 0.6).astype(np.uint8)
+    rgb[target_mask] = (rgb[target_mask] * 0.4 + np.array(target_rgb) * 0.6).astype(np.uint8)
+    rgb[avoid_mask] = (rgb[avoid_mask] * 0.4 + np.array(avoid_rgb) * 0.6).astype(np.uint8)
     if target_blob is not None:
-        rgb[target_blob] = (255, 145, 75)
+        rgb[target_blob] = target_rgb
     if avoid_blob is not None:
-        rgb[avoid_blob] = (0, 255, 0)
+        rgb[avoid_blob] = avoid_rgb
     return Image.fromarray(rgb)
 
 

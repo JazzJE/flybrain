@@ -1,6 +1,6 @@
 # Dog follow
 
-A Bittle X follows an orange color target and turns away from a green avoid-color patch. The
+A Bittle X follows a green color target and turns away from an orange avoid-color patch. The
 camera in its mouth finds the largest matching color regions, and the fly's pursuit circuit from
 [fly-pursuit](../fly-pursuit/README.md) (LC10a -> AOTU019 / AOTU025 -> DNa02, 265 neurons from
 the FlyWire connectome) turns where the target is into a turn. Where fly-pursuit turns only the
@@ -13,30 +13,30 @@ the target dog with its own controller.
 - its Grove Vision AI V2 camera in the mouth, plugged into the laptop by **its own USB-C
   cable** (the laptop needs the camera's images; the robot's camera socket only passes the face
   model's boxes). Leave enough cable for the dog to walk;
-- the target: an orange object at the follower's height;
-- the avoid cue: a clearly green object or marker in the camera view.
+- the target: a green object at the follower's height;
+- the avoid cue: a clearly orange object or marker in the camera view.
 
 ## Run it
 
 ```bash
 uv sync
-uv run dog-follow --mock --open                     # orange target and offset green marker
+uv run dog-follow --mock --open                     # green target and offset orange marker
 uv run dog-follow --mock --benchmark 90             # every brain on the simulator, with scores
 uv run dog-follow --watch --open                    # real camera, no robot: check what it sees
-uv run dog-follow --watch --open --target-color '#cf8659' --avoid-color '#b6bf00'
+uv run dog-follow --watch --open --target-color '#b6bf00' --avoid-color '#cf8659'
 uv run flybrain-bittle ble-run -- uv run dog-follow --ble Bittle05 --i-have-space --open
 ```
 
-The default target color is orange (`#cf8659`); the default avoid color is green (`#b6bf00`).
+The default target color is green (`#b6bf00`); the default avoid color is orange (`#cf8659`).
 Color matching uses a hue window (`--color-hue-tolerance`, default 14 degrees) and minimum
-saturation/value thresholds. The live view highlights the selected orange patch in orange and
-the green avoid region in green. Seeing green overrides target tracking and makes the dog turn
-away until the green cue has been absent for `--lost-s` seconds. This is color matching, not
+saturation/value thresholds. The live view highlights the selected green patch in green and
+the orange avoid region in orange. Seeing orange overrides target tracking and makes the dog turn
+away until the orange cue has been absent for `--lost-s` seconds. This is color matching, not
 object recognition: other objects with those colors can also trigger it. Custom hex colors are
 also drawn by the simulator, so the same settings can be explored with `--mock`.
 
 The live view (http://127.0.0.1:8770/, `--http-port`) shows the camera image enlarged, with the
-selected target in **orange**, the green avoid cue in **green**, and a white line straight ahead.
+selected target in **green**, the orange avoid cue in **orange**, and a white line straight ahead.
 The text overlay shows the target bearing and width or the avoidance turn, plus the gait. In
 Flydeck the card is "Dog follow".
 
@@ -61,7 +61,7 @@ dog stop         # Ctrl-C to the program: the robot rests
 
 1. **See.** The camera sends a 240 x 240 JPEG of every frame (`AT+SAMPLE=-1`). It is turned
    upright (`--rotate`, 90 on our robot: the camera sits sideways in the mouth). Separate hue
-   masks find the configured orange target and green avoid cue; nearby patches are joined. The
+   masks find the configured green target and orange avoid cue; nearby patches are joined. The
    largest patch of each color gives its **direction** (+ = left, over a 60 degree field of
    view) and width.
 2. **Smooth.** Walking sways the camera with every step, so direction and width are averaged
