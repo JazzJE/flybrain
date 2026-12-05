@@ -74,7 +74,13 @@ ap.add_argument(
     help="and when the object is at least this many columns wide (of 320): about the width of "
     "the 2026-12-05 cylinder one short step past the old grab point",
 )
-ap.add_argument("--step-in", type=float, default=0.35, help="seconds walked after the claw opens")
+ap.add_argument(
+    "--step-in",
+    type=float,
+    default=0.4,
+    help="seconds walked forward just before the grab: the trigger point (object at the lower "
+    "edge of the picture) is 3 to 5 cm short of where the claw closes (video of 14:28, 2026-12-05)",
+)
 ap.add_argument(
     "--grab",
     choices=["pick", "claw"],
@@ -333,6 +339,9 @@ def main():
                 if args.grab == "pick":
                     say("grabbing", f"Petoi pick (object {wide}px wide, bottom {bottom})")
                     cmd(f"i 0 {pan}")
+                    if args.step_in > 0:  # the pick closed 3 to 5 cm short (video of 14:28)
+                        say("grabbing", f"step in {args.step_in:.2f}s")
+                        burst("kwkF", args.step_in)
                     bot.send(
                         b"kpick\n", echo="k", timeout=15
                     )  # pickF walks off; pick stays in place
