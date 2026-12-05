@@ -1,15 +1,14 @@
-"""dog-follow: a Bittle with the camera in its mouth walks behind a yellow target.
+"""dog-follow: a Bittle follows an orange target and turns away from green.
 
-The target is another robot dog (yellow, or with a yellow Post-it on its back) that you drive
-with its controller. The camera (Grove Vision AI V2) is plugged into the laptop by its own
-USB-C cable; the follower is driven over Bluetooth or USB.
+The camera (Grove Vision AI V2) is plugged into the laptop by its own USB-C cable; the follower
+is driven over Bluetooth or USB. Orange is the target hue and green is an avoidance cue by default.
 
     uv run dog-follow --mock --open                     # simulator: a drawn target drives around
     uv run dog-follow --mock --benchmark 60             # every brain on the simulator, scores
     uv run dog-follow --watch --open                    # real camera, no robot: check the colour
     uv run flybrain-bittle ble-run -- uv run dog-follow --ble Bittle05 --i-have-space --open
 
-Each loop (10 a second): find the biggest yellow patch -> its direction and width ->
+Each loop (10 a second): find the biggest orange and green patches -> target direction and width ->
 smooth them (walking sways the camera) -> the fly's pursuit circuit turns the direction into a
 turn command -> the turn command and the width pick a gait (stand, crawl, walk, curve, turn in
 place). When the target leaves the picture the follower turns toward where it was last seen
@@ -30,7 +29,7 @@ from pathlib import Path
 from flybrain_demo_api import status
 
 from .steer import BRAINS, Legs, Smoother, choose_gait, make_brain, search_gait
-from .vision import find_yellow
+from .vision import find_colors
 
 NAME = "dog-follow"
 
@@ -91,11 +90,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="ignore the first frames while the camera sets its exposure",
     )
 
-    col = p.add_argument_group("colour (PIL's HSV, each 0..255)")
-    col.add_argument("--hue-min", type=int, default=15)
-    col.add_argument("--hue-max", type=int, default=50)
-    col.add_argument("--sat-min", type=int, default=55)
-    col.add_argument("--val-min", type=int, default=90)
+    col = p.add_argument_group("color detection")
+    col.add_argument("--target-color", default="#cf8659", help="hex color to follow")
+    col.add_argument("--avoid-color", default="#b6bf00", help="hex color that triggers avoidance")
+    col.add_argument(
+        "--color-hue-tolerance", type=float, default=14.0,
+        help="hue tolerance around each color, in degrees",
+    )
+    col.add_argument("--color-sat-min", type=int, default=55)
+    col.add_argument("--color-val-min", type=int, default=45)
+    # Kept for compatibility with older scripts that use the yellow-only helper.
+    col.add_argument("--hue-min", type=int, default=15, help=argparse.SUPPRESS)
+    col.add_argument("--hue-max", type=int, default=50, help=argparse.SUPPRESS)
+    col.add_argument("--sat-min", type=int, default=55, help=argparse.SUPPRESS)
+    col.add_argument("--val-min", type=int, default=90, help=argparse.SUPPRESS)
     col.add_argument("--min-pixels", type=int, default=150, help="smaller patches are ignored")
     col.add_argument(
         "--join-px", type=int, default=6, help="yellow patches closer than this count as one target"
@@ -169,12 +177,14 @@ class Follower:
         self.brain = make_brain(a.brain)
         self.smooth = Smoother(a.smooth_s)
         self.last_seen = -1e9
+        self.avoid_sight = None
+        self.last_avoid = -1e9
         self.sight = None  # smoothed
         self.turn: float | None = None
         self.searching = False
 
-    def step(self, raw, now: float, dt: float) -> str:
-        """``raw``: the Sighting in a fresh frame, or None (nothing yellow, or no new frame)."""
+    def step(self, raw, avoid_raw, now: float, dt: float) -> str:
+        """Update from fresh orange target and green avoid sightings, if any."""
         a = self.a
         if raw is not None:
             if now - self.last_seen > a.lost_s:
@@ -182,11 +192,15 @@ class Follower:
                 self.brain.reset()
             self.sight = self.smooth.add(raw, dt)
             self.last_seen = now
+        if avoid_raw is not None:
+            self.avoid_sight = avoid_raw
+            self.last_avoid = now
         seen = self.sight is not None and now - self.last_seen < a.lost_s
         self.turn = None
         if seen:
             self.turn = math.degrees(self.brain.step(math.radians(self.sight.bearing_deg), dt).turn)
         gait = choose_gait(self.turn, self.sight.width_frac if seen else None, self.legs.current, a)
+        avoiding = self.avoid_sight is not None and now - self.last_avoid < a.lost_s
         self.searching = (
             not seen
             and self.sight is not None
@@ -196,12 +210,25 @@ class Follower:
         )
         if self.searching:
             gait = search_gait(self.sight.bearing_deg)
-        self.legs.want(gait, now)
+        if avoiding:
+            # Turn away from green; if centered, favor the orange target side, else turn left.
+            side = self.avoid_sight.bearing_deg
+            if abs(side) < 4.0:
+                side = self.sight.bearing_deg if seen and abs(self.sight.bearing_deg) >= 4.0 else -1.0
+            self.turn = -math.copysign(120.0, side)
+            gait = "vtL" if self.turn > 0 else "vtR"
+        self.legs.want(gait, now, force=avoiding)
         self.seen = seen
+        self.avoiding = avoiding
         return gait
 
     def describe(self, gait: str, sent: bool) -> list[str]:
         tail = "" if sent else "  (not sent)"
+        if self.avoiding:
+            return [
+                f"green avoid color at {self.avoid_sight.bearing_deg:+.1f} deg",
+                f"turning away {self.turn:+.0f} deg/s  ->  {gait}{tail}",
+            ]
         if self.seen:
             s = self.sight
             return [
@@ -237,8 +264,12 @@ def benchmark(a) -> int:
             for i in range(n):
                 t = i * dt
                 w.step(dt, legs.current)
-                sight = find_yellow(w.render(legs.current, a.rotate), a) if t >= 0.5 else None
-                f.step(sight, t, dt)
+                sight, avoid = (
+                    find_colors(w.render(legs.current, a.rotate, target_color=(207, 134, 89)), a)
+                    if t >= 0.5
+                    else (None, None)
+                )
+                f.step(sight, avoid, t, dt)
             rows.append((w.stats.summary(), legs.sent / (a.benchmark / 60)))
         m = {k: sum(r[0][k] for r in rows) / len(rows) for k in rows[0][0]}
         cpm = sum(r[1] for r in rows) / len(rows)
@@ -376,7 +407,7 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                 code = fail(1, camera.error)
                 break
             jpeg, t_frame = reader.latest()
-            sight, view, fresh = None, {}, False
+            sight, avoid, view, fresh = None, None, {}, False
             if jpeg is not None and t_frame != last_frame_t and now - t0 >= a.warmup_s:
                 last_frame_t, fresh = t_frame, True
                 dbg = None
@@ -384,12 +415,17 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                     dbg, next_debug = a.debug_dir / f"{now - t0:07.2f}.png", now + 0.5
                     if a.save_raw:
                         (a.debug_dir / f"{now - t0:07.2f}_raw.jpg").write_bytes(jpeg)
-                sight = find_yellow(jpeg, a, dbg, view)
-            gait = follower.step(sight, now, dt)
+                sight, avoid = find_colors(jpeg, a, dbg, view)
+            gait = follower.step(sight, avoid, now, dt)
             lines = follower.describe(gait, walking)
             print(f"{now - t0:6.1f}s  " + "   ".join(lines), flush=True)
             if fresh and "overlay" in view:
-                preview.push(view["overlay"], view.get("box") if sight else None, lines)
+                preview.push(
+                    view["overlay"],
+                    view.get("box") if sight else None,
+                    lines,
+                    view.get("avoid_box") if avoid else None,
+                )
             if reader.frames == 0 and now - t0 > 8:
                 status.state("attention", "no images from the camera: check its cable")
     finally:

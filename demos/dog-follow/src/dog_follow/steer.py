@@ -94,10 +94,10 @@ class Legs:
         self.since = -1e9
         self.sent = 0
 
-    def want(self, gait: str, now: float) -> None:
+    def want(self, gait: str, now: float, force: bool = False) -> None:
         if gait == self.current:
             return
-        if gait != "up" and now - self.since < self.min_gait_s:
+        if gait != "up" and not force and now - self.since < self.min_gait_s:
             return
         skill = MIRROR.get(gait, gait) if self.turn_sign < 0 else gait
         if self.bot is not None:

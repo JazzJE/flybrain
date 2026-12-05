@@ -5,12 +5,12 @@ from flybrain_demo_api import DemoSpec, Option
 SPEC = DemoSpec(
     id="dog-follow",
     title="Dog follow",
-    summary="The fly's pursuit circuit walks the robot behind a yellow target seen by its camera.",
+    summary="The fly's pursuit circuit steers toward an orange target and away from green.",
     module="dog_follow.cli",
     needs=(
         "Bittle X (Bluetooth or USB)",
         "Grove Vision AI V2 camera in the mouth, on its own USB-C cable to the laptop",
-        "a yellow target: another robot dog, or a yellow Post-it on its back",
+        "an orange target and a green avoid-color marker",
     ),
     moves_robot=True,
     supports_mock=True,

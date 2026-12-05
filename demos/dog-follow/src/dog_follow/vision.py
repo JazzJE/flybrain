@@ -1,7 +1,8 @@
-"""Where is the yellow target? A colour threshold, the biggest patch, its centre and width."""
+"""Find the orange target and green avoid zone by their color in camera frames."""
 
 from __future__ import annotations
 
+import colorsys
 import io
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +47,87 @@ def find_yellow(
     bearing = (w_img / 2 - x_c) / w_img * a.camera_fov  # same convention as fly-pursuit
     width = (xs.max() - xs.min() + 1) / w_img
     return Sighting(bearing, width, int(blob.sum()))
+
+
+def find_colors(
+    jpeg: bytes, a, debug_path: Path | None = None, out: dict | None = None
+) -> tuple[Sighting | None, Sighting | None]:
+    """Return (target, avoid) sightings using hue around the configured hex colors.
+
+    Hue is tolerant of moderate lighting changes; saturation excludes gray/white pixels.
+    The target and avoid masks are evaluated independently.
+    """
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(jpeg)).convert("RGB")
+    if a.rotate:
+        img = img.rotate(-a.rotate, expand=True)
+    hsv = np.asarray(img.convert("HSV"), dtype=np.float32)
+    hue = hsv[..., 0] * (360.0 / 255.0)
+    sat, val = hsv[..., 1], hsv[..., 2]
+    sat_min = a.color_sat_min
+    val_min = a.color_val_min
+
+    def mask_for(hex_color: str) -> np.ndarray:
+        rgb = tuple(int(hex_color[i : i + 2], 16) for i in (1, 3, 5))
+        center = colorsys.rgb_to_hsv(*(channel / 255 for channel in rgb))[0] * 360
+        delta = np.abs(hue - center)
+        delta = np.minimum(delta, 360 - delta)
+        return (delta <= a.color_hue_tolerance) & (sat >= sat_min) & (val >= val_min)
+
+    target_mask, avoid_mask = mask_for(a.target_color), mask_for(a.avoid_color)
+    target_blob = _largest_color_blob(target_mask, a.join_px, a.min_pixels)
+    avoid_blob = _largest_color_blob(avoid_mask, a.join_px, a.min_pixels)
+    target = _sighting(target_blob, img.width, a.camera_fov)
+    avoid = _sighting(avoid_blob, img.width, a.camera_fov)
+    if debug_path is not None or out is not None:
+        over = _color_overlay(img, target_mask, target_blob, avoid_mask, avoid_blob)
+        if debug_path is not None:
+            over.save(debug_path)
+        if out is not None:
+            out["overlay"] = over
+            if target_blob is not None:
+                out["box"] = _box(target_blob)
+            if avoid_blob is not None:
+                out["avoid_box"] = _box(avoid_blob)
+    return target, avoid
+
+
+def _largest_color_blob(mask: np.ndarray, join_px: int, min_pixels: int) -> np.ndarray | None:
+    blob = _biggest_blob(_grow(mask, join_px)) if join_px else _biggest_blob(mask)
+    if blob is not None:
+        blob &= mask
+        if int(blob.sum()) < min_pixels:
+            return None
+    return blob
+
+
+def _box(blob: np.ndarray) -> tuple[int, int, int, int]:
+    ys, xs = np.nonzero(blob)
+    return int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
+
+
+def _sighting(blob: np.ndarray | None, width_px: int, fov: float) -> Sighting | None:
+    if blob is None:
+        return None
+    x0, _, x1, _ = _box(blob)
+    x_c = 0.5 * (x0 + x1)
+    bearing = (width_px / 2 - x_c) / width_px * fov
+    width = (x1 - x0 + 1) / width_px
+    return Sighting(bearing, width, int(blob.sum()))
+
+
+def _color_overlay(img, target_mask, target_blob, avoid_mask, avoid_blob):
+    from PIL import Image
+
+    rgb = np.asarray(img).copy()
+    rgb[target_mask] = (rgb[target_mask] * 0.4 + np.array([0, 100, 255]) * 0.6).astype(np.uint8)
+    rgb[avoid_mask] = (rgb[avoid_mask] * 0.4 + np.array([0, 255, 0]) * 0.6).astype(np.uint8)
+    if target_blob is not None:
+        rgb[target_blob] = (255, 0, 255)
+    if avoid_blob is not None:
+        rgb[avoid_blob] = (0, 255, 0)
+    return Image.fromarray(rgb)
 
 
 def _grow(mask: np.ndarray, r: int) -> np.ndarray:

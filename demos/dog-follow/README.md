@@ -1,7 +1,7 @@
 # Dog follow
 
-A Bittle X walks behind another robot dog. The camera in its mouth looks for yellow (a yellow
-robot, or a yellow Post-it stuck on its back), and the fly's pursuit circuit from
+A Bittle X follows an orange color target and turns away from a green avoid-color patch. The
+camera in its mouth finds the largest matching color regions, and the fly's pursuit circuit from
 [fly-pursuit](../fly-pursuit/README.md) (LC10a -> AOTU019 / AOTU025 -> DNa02, 265 neurons from
 the FlyWire connectome) turns where the target is into a turn. Where fly-pursuit turns only the
 head toward a face, here the legs walk: the turn and the target's size pick a gait. You drive
@@ -13,10 +13,8 @@ the target dog with its own controller.
 - its Grove Vision AI V2 camera in the mouth, plugged into the laptop by **its own USB-C
   cable** (the laptop needs the camera's images; the robot's camera socket only passes the face
   model's boxes). Leave enough cable for the dog to walk;
-- the target: anything clearly yellow at the follower's height. A Post-it on the back of a
-  second robot dog works well;
-- a floor with nothing else yellow or light brown in view (cardboard boxes in the background
-  were taken for the target on our first runs).
+- the target: an orange object at the follower's height;
+- the avoid cue: a clearly green object or marker in the camera view.
 
 ## Run it
 
@@ -25,13 +23,21 @@ uv sync
 uv run dog-follow --mock --open                     # the simulator: a drawn target drives around
 uv run dog-follow --mock --benchmark 90             # every brain on the simulator, with scores
 uv run dog-follow --watch --open                    # real camera, no robot: check what it sees
+uv run dog-follow --watch --open --target-color '#cf8659' --avoid-color '#b6bf00'
 uv run flybrain-bittle ble-run -- uv run dog-follow --ble Bittle05 --i-have-space --open
 ```
 
-The live view (http://127.0.0.1:8770/, `--http-port`) shows the camera image enlarged: in
-**magenta** the patch it follows, in blue other pixels it counted as yellow, a green box
-round the target and a white line straight ahead; on top the target's direction and width,
-the turn command and the gait. In Flydeck the card is "Dog follow".
+The default target color is orange (`#cf8659`); the default avoid color is green (`#b6bf00`).
+Color matching uses a hue window (`--color-hue-tolerance`, default 14 degrees) and minimum
+saturation/value thresholds. The live view highlights the selected orange patch in magenta and
+the green avoid region in green. Seeing green overrides target tracking and makes the dog turn
+away until the green cue has been absent for `--lost-s` seconds. This is color matching, not
+object recognition: other objects with those colors can also trigger it.
+
+The live view (http://127.0.0.1:8770/, `--http-port`) shows the camera image enlarged, with the
+orange target in **magenta**, the green avoid cue in **green**, and a white line straight ahead.
+The text overlay shows the target bearing and width or the avoidance turn, plus the gait. In
+Flydeck the card is "Dog follow".
 
 `--camera-port /dev/cu.usbmodem...` gives the camera's port (`ls /dev/cu.*`); without it the
 CH343 ports are probed as in fly-pursuit. `--debug-dir DIR` saves an annotated frame twice a
@@ -53,11 +59,10 @@ dog stop         # Ctrl-C to the program: the robot rests
 ## What happens 10 times a second
 
 1. **See.** The camera sends a 240 x 240 JPEG of every frame (`AT+SAMPLE=-1`). It is turned
-   upright (`--rotate`, 90 on our robot: the camera sits sideways in the mouth), and pixels in
-   a yellow range of hue, saturation and brightness are kept. Patches closer than 6 px are
-   joined (a robot's yellow parts are separated by dark ones), and the biggest one is the
-   target: its centre gives the **direction** (+ = left, over a 60 degree field of view, as in
-   fly-pursuit) and its width the **closeness**.
+   upright (`--rotate`, 90 on our robot: the camera sits sideways in the mouth). Separate hue
+   masks find the configured orange target and green avoid cue; nearby patches are joined. The
+   largest patch of each color gives its **direction** (+ = left, over a 60 degree field of
+   view) and width.
 2. **Smooth.** Walking sways the camera with every step, so direction and width are averaged
    over about 0.6 s (`--smooth-s`).
 3. **Steer.** The direction goes into the pursuit circuit (`--brain`, default the

@@ -1,10 +1,9 @@
-"""The simulator (``--mock``): a drawn target that drives around, and a camera that sees it.
+"""The simulator (``--mock``): a drawn target, avoid patch, and camera.
 
-A follower and a target on a flat floor, seen from above. The target (a yellow square 10 cm
-wide, like a Post-it on the back of a robot dog) drives a slow winding path and stops now and
-then. The camera in the follower's mouth draws what it would see, in the same 240 x 240 JPEG
-format as the real one, so the whole pipeline (colour threshold, smoothing, circuit, gaits)
-runs unchanged. The follower moves by the gait it was last sent.
+A follower and orange target share a flat floor. A green patch in the target's path exercises
+avoidance. The camera draws the scene in the same 240 x 240 JPEG format as the real one, so the
+whole pipeline (color detection, smoothing, circuit, gaits) runs unchanged.
+The follower moves by the gait it was last sent.
 
 ASSUMED, not measured: the gait speeds below, the camera height and field of view (60 deg,
 as fly-pursuit assumes), and the body sway while walking (+-7 deg at 1.7 Hz, chosen to match
@@ -130,23 +129,30 @@ class SimWorld:
         if 8.0 <= d <= 40.0 and abs(b) < FOV_DEG / 2:
             s.near += dt
 
-    def render(self, gait: str, rotate: int = 0) -> bytes:
+    def render(self, gait: str, rotate: int = 0, target_color=(235, 205, 35)) -> bytes:
         from PIL import Image, ImageDraw
 
         img = Image.new("RGB", (FRAME, FRAME), (150, 150, 155))
         d = ImageDraw.Draw(img)
         d.rectangle([0, HORIZON, FRAME, FRAME], fill=(115, 110, 100))  # floor
-        dist, bearing = self.relative()
-        if gait not in ("up",):
-            bearing += SWAY_DEG * math.sin(2 * math.pi * SWAY_HZ * self.t)
-        if dist > 1.0 and abs(bearing) < 80:
-            z = dist * math.cos(math.radians(bearing))
-            if z > 1.0:
-                xc = FRAME / 2 - FOCAL * math.tan(math.radians(bearing))
-                w = FOCAL * TARGET_W_CM / z
-                h = FOCAL * TARGET_H_CM / z
+
+        def draw_object(x: float, y: float, color, width_cm: float, height_cm: float):
+            dx, dy = x - self.fx, y - self.fy
+            obj_bearing = math.degrees(math.atan2(dy, dx)) - self.fh
+            obj_bearing = (obj_bearing + 180.0) % 360.0 - 180.0
+            if gait not in ("up",):
+                obj_bearing += SWAY_DEG * math.sin(2 * math.pi * SWAY_HZ * self.t)
+            z = math.hypot(dx, dy) * math.cos(math.radians(obj_bearing))
+            if z > 1.0 and abs(obj_bearing) < 80:
+                xc = FRAME / 2 - FOCAL * math.tan(math.radians(obj_bearing))
+                w = FOCAL * width_cm / z
+                h = FOCAL * height_cm / z
                 bottom = HORIZON + FOCAL * CAM_HEIGHT_CM / z
-                d.rectangle([xc - w / 2, bottom - h, xc + w / 2, bottom], fill=(235, 205, 35))
+                d.rectangle([xc - w / 2, bottom - h, xc + w / 2, bottom], fill=color)
+
+        draw_object(self.tx, self.ty, target_color, TARGET_W_CM, TARGET_H_CM)
+        # Static green floor marker in the initial target path.
+        draw_object(12.0, 0.0, (182, 191, 0), 8.0, 8.0)
         arr = np.asarray(img, dtype=np.int16)
         arr = arr + np.random.default_rng(int(self.t * 1000)).integers(-6, 7, arr.shape)
         img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
@@ -171,7 +177,7 @@ class SimCamera:
         self._thread: threading.Thread | None = None
 
     def frame_line(self, gait: str) -> bytes:
-        jpeg = self.world.render(gait, self.rotate)
+        jpeg = self.world.render(gait, self.rotate, target_color=(207, 134, 89))
         obj = {
             "type": 1,
             "name": "SAMPLE",
