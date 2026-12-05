@@ -47,7 +47,7 @@ class Smoother:
 
     def add(self, s: Sighting, dt: float) -> Sighting:
         if self.value is None or self.seconds <= 0:
-            self.value = Sighting(s.bearing_deg, s.width_frac, s.pixels)
+            self.value = Sighting(s.bearing_deg, s.width_frac, s.pixels, s.height_frac)
         else:
             k = min(1.0, dt / self.seconds)
             v = self.value
@@ -55,6 +55,7 @@ class Smoother:
                 v.bearing_deg + k * (s.bearing_deg - v.bearing_deg),
                 v.width_frac + k * (s.width_frac - v.width_frac),
                 s.pixels,
+                v.height_frac + k * (s.height_frac - v.height_frac),
             )
         return self.value
 
