@@ -160,6 +160,7 @@ ap.add_argument(
     help="only the looming circuit may start the grab (no start on size alone): for comparing "
     "connectome with rewired / random",
 )
+ap.add_argument("--avoid", default="#cf8659", help="hex colour the dog must never walk into")
 ap.add_argument(
     "--gait",
     default="kcrF",
@@ -492,9 +493,12 @@ ARM_FWD = 60  # joint 1: 0 hangs down in front of the chest, 60 points forward
 FILL = 150  # target this wide (of 320) = between the open jaws (seen 113 then 270 px, 15:40)
 HELD_Y = 225  # after closing, arm down: held target reaches the picture bottom (seen 239)
 CLAW_OPEN, CLAW_SHUT = 60, -5  # shortcut: claw sign checked by camera only, not by grip force
+AVOID_LANE, AVOID_Y, AVOID_W = 70, 70, 60  # orange this near the claw line = stop and go round
 MAX_MOVES = 40  # shortcut: hard cap instead of edge detection; the dog is on a table
 
-a = build_parser().parse_args(["--watch", "--rotate", str(args.rotate), "--target-color", TARGET])
+a = build_parser().parse_args(
+    ["--watch", "--rotate", str(args.rotate), "--target-color", TARGET, "--avoid-color", args.avoid]
+)
 view.PAGE = b"""<!doctype html><meta charset=utf-8><title>arm fetch</title>
 <body style="margin:0;background:#111;color:#ddd;font:15px system-ui;text-align:center">
 <p><b style="color:#7fbf3f">Box</b>: the target. <b style="color:#4af">Blue box</b>: where it
@@ -531,7 +535,18 @@ def look(reader):
     state["jpeg"] = jpeg
     out = {}
     find_colors(jpeg, a, out=out)
+    state["avoid"] = out.get("avoid_box")
     return out.get("overlay"), out.get("box")
+
+
+def danger():
+    """The orange box if orange is close and in the dog's lane, else None. Hard rule, not a
+    circuit: it must hold whatever the fly circuits want.
+    shortcut: lane and row are guesses (no orange object was measured), tune on a recorded run."""
+    ab = state.get("avoid")
+    if ab is None or ab[2] < CLAW_X - AVOID_LANE or ab[0] > CLAW_X + AVOID_LANE:
+        return None
+    return ab if ab[3] >= AVOID_Y or ab[2] - ab[0] >= AVOID_W else None
 
 
 def dopamine(good):
@@ -604,7 +619,8 @@ def watch(reader, preview, loom):
                 box,
                 [
                     f"NOW: {state['phase'].upper()}  {state['doing']}",
-                    f"target: {where}   moves {state['moves']}/{MAX_MOVES}",
+                    f"target: {where}   moves {state['moves']}/{MAX_MOVES}"
+                    + ("   ORANGE IN THE WAY" if danger() else ""),
                     "".join(
                         f"{type(pl.c).__name__} synapses x{pl.change():.2f}  "
                         for pl in plastic.values()
@@ -730,6 +746,22 @@ def main():
             # also starts the grab; drop this if only the circuit may start it
             return fired() or (wide >= args.grab_width and not args.circuit_only)
 
+        def dodge(ab):
+            """Back off, turn the orange out of the lane, crawl past while it stays out."""
+            # kvtR moves things right in the picture when --turn-sign is -1: push orange outward
+            side = "R" if ((ab[0] + ab[2]) / 2 > CLAW_X) == (args.turn_sign < 0) else "L"
+            say("avoiding", f"orange at x={(ab[0] + ab[2]) // 2} bottom={ab[3]}: back, turn {side}")
+            burst("kbk", 0.6)
+            burst(f"kvt{side}", 0.4)
+            state["moves"] += 1
+            cmd(args.gait)
+            t = time.monotonic()
+            while not danger() and time.monotonic() - t < 1.5:
+                if nap(0.05):
+                    break
+            cmd("kup")
+            nap(0.6)
+
         def grab():
             """One motion: keep walking with the arm forward and the claw open until the target
             fills the picture between the jaws, then close. Measured 2026-12-05 15:40: the pose
@@ -746,7 +778,7 @@ def main():
             # shortcut: --walk-s cap instead of edge detection; the dog is on a table
             while not stop.is_set() and time.monotonic() - t < args.walk_s:
                 b = state["box"]
-                if b is not None and b[2] - b[0] >= FILL:
+                if danger() or (b is not None and b[2] - b[0] >= FILL):
                     break
                 nap(0.05)
             cmd(f"i 2 {CLAW_SHUT}")
@@ -754,6 +786,9 @@ def main():
             cmd("kup")  # arm back down; kup also shuts the claw
             cmd(f"i 2 {CLAW_SHUT}")
             nap(1.5)
+            if danger():
+                fly["turning"] = False
+                return False  # the main loop goes round it
             b = state["box"]
             fly["turning"] = False
             fly["loom_t"] = -1e9  # the next try needs a new loom
@@ -811,6 +846,10 @@ def main():
                 if next_round("gave up"):
                     continue
                 break
+            ab = danger()
+            if ab:
+                dodge(ab)
+                continue
             box = state["box"]
             if box is None:
                 lost += 1
@@ -908,7 +947,7 @@ def main():
                 # shortcut: --walk-s cap per walk instead of edge detection; the dog is on a table
                 while not stop.is_set() and time.monotonic() - t < args.walk_s:
                     b = state["box"]
-                    if b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > X_TOL:
+                    if danger() or b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > X_TOL:
                         break
                     if ready(b):
                         done = grab()
