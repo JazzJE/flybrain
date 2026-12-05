@@ -83,6 +83,28 @@ ap.add_argument(
     "version (open, step in, close, lift), which closed the claw above the object on "
     "2026-12-05 because the arm is never lowered",
 )
+ap.add_argument(
+    "--rounds",
+    type=int,
+    default=1,
+    help="fetch this many times in one go: after a grab the dog holds the object up, puts it "
+    "down (Petoi put), backs off and starts again. Each round has its own 40-move cap",
+)
+ap.add_argument(
+    "--aim",
+    choices=["body", "head"],
+    default="body",
+    help="body: the brain's turn command turns the whole dog in short bursts and the head stays "
+    "straight, so the object ends up straight ahead, where Petoi's pick reaches. head: the first "
+    "version; it grabbed beside the object when the head was turned (2026-12-05)",
+)
+ap.add_argument(
+    "--turn-dps",
+    type=float,
+    default=45.0,
+    help="ASSUMED turn speed of the kvt gait, deg/s (not measured): sets how long a turn burst "
+    "lasts for the turn the brain asks for; raise it if the dog overshoots",
+)
 ap.add_argument("--sim", action="store_true", help="aim at simulated targets, no robot, and exit")
 args = ap.parse_args()
 DOG, CAM = args.dog, args.cam
@@ -101,6 +123,18 @@ def make_brain(name, seed):
         if name == "baseline"
         else PursuitCircuit.from_pack("pursuit", name, seed)
     )
+
+
+def turn_step(brain, err_px):
+    """Degrees the brain wants to turn (+ = left) for a target err_px right of the claw column."""
+    if brain is None:
+        return -0.15 * err_px
+    bearing = math.radians(-err_px * DEG_PER_PX)
+    brain.reset()
+    step, dt = 0.0, 0.01
+    for _ in range(round(args.aim_s / dt)):
+        step += math.degrees(brain.step(bearing, dt).turn) * dt
+    return step
 
 
 def aim_step(brain, pan, err_px):
@@ -245,10 +279,38 @@ def main():
         cmd(f"i 2 {CLAW_SHUT}")
         time.sleep(2.5)  # camera exposure + stand
         lost, last_side, pan = 0, "R", 0
+        rounds = {"n": 1, "t": time.monotonic()}
+
+        def next_round(end):
+            """Log this round; True if another one starts."""
+            now = time.monotonic()
+            with open(RUNS, "a") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            **run,
+                            "end": end,
+                            "round": rounds["n"],
+                            "moves": state["moves"],
+                            "seconds": round(now - rounds["t"], 1),
+                        }
+                    )
+                    + "\n"
+                )
+            if rounds["n"] >= args.rounds or stop.is_set():
+                run["logged"] = True
+                return False
+            rounds.update(n=rounds["n"] + 1, t=now)
+            state["moves"] = 0
+            run["aim_errors_px"] = []
+            return True
+
         while not stop.is_set():
             if state["moves"] >= MAX_MOVES:
                 say("giving up", f"{MAX_MOVES} moves used")
                 run["end"] = "gave up"
+                if next_round("gave up"):
+                    continue
                 break
             box = state["box"]
             if box is None:
@@ -267,11 +329,22 @@ def main():
                 if args.grab == "pick":
                     say("grabbing", f"Petoi pick (object {wide}px wide, bottom {bottom})")
                     cmd(f"i 0 {pan}")
-                    bot.send(b"kpick\n", echo="k", timeout=15)  # pickF walks off; pick stays in place
+                    bot.send(
+                        b"kpick\n", echo="k", timeout=15
+                    )  # pickF walks off; pick stays in place
                     time.sleep(7)
                     run["end"] = "grab sequence done"
                     say("done", "pick finished - is the cylinder in the claw?")
                     time.sleep(4)
+                    if next_round("grab sequence done"):
+                        say("round over", "putting it down, backing off")
+                        bot.send(b"kput\n", echo="k", timeout=15)
+                        time.sleep(6)
+                        cmd("kup")
+                        burst("kbk", 1.2)
+                        pan = aim["pan"] = 0
+                        cmd("i 0 0")
+                        continue
                     break
                 say("grabbing", f"open claw (object {wide}px wide, bottom {bottom})")
                 cmd(f"i 2 {CLAW_OPEN}")
@@ -299,6 +372,18 @@ def main():
                 say("done", "lifted - is the cylinder in the claw?")
                 time.sleep(4)
                 break
+            if abs(err) > X_TOL and args.aim == "body":
+                last_side = "L" if err < 0 else "R"
+                want = turn_step(brain, err)  # + = left
+                secs = max(0.15, min(0.6, abs(want) / args.turn_dps))
+                side = "L" if want > 0 else "R"
+                run["aim_errors_px"].append(round(err))
+                say(
+                    f"turning body [{args.brain}]",
+                    f"{'left' if side == 'L' else 'right'} {secs:.2f}s: target {err:+.0f}px off",
+                )
+                burst(f"kvt{side}", secs)
+                continue
             if abs(err) > X_TOL:
                 last_side = "R" if err * -args.pan_sign > 0 else "L"  # same correction as the head
                 if abs(pan) >= 35:  # head turned far: turn the body that way, head back to centre
@@ -324,9 +409,10 @@ def main():
                 burst("kwkF", 0.3 if near else 0.8)
     finally:
         stop.set()
-        run.update(moves=state["moves"], seconds=round(time.monotonic() - t0, 1))
-        with open(RUNS, "a") as f:
-            f.write(json.dumps(run) + "\n")
+        if not run.pop("logged", False):
+            run.update(moves=state["moves"], seconds=round(time.monotonic() - t0, 1))
+            with open(RUNS, "a") as f:
+                f.write(json.dumps(run) + "\n")
         say("resting", "")
         cmd("i 1 0")
         time.sleep(0.5)
