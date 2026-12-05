@@ -15,15 +15,12 @@ Fly circuits (FlyWire connectome packs), each with --seed'd shuffled / random wi
             the target's direction in that frame, so a lost target is searched for that way
 STOP on the live page (or s / space / Esc; Ctrl-C in the terminal does the same): no further
 command is sent, the dog stands, straightens the head, lowers the arm, shuts the claw and rests.
-Dopamine buttons on the live page (or keys r / p). They act on the target and on what the dog
-did in the last few seconds: reward raises the target's valence (and the pursuit circuit's
-arousal) and the vigor of the recent action (longer walks toward it, stronger turns, earlier
-grab); punish lowers them, and a punished target is aversive: the dog turns away and does not
-grab it. Nothing is saved: every run starts neutral.
-Every run appends one line to scripts/arm-fetch/runs.jsonl (brain, moves, aim errors, how it ended).
-
-Tried on a Bittle X+Arm (B10_250622) on a table, 2026-12-05, with a XIAO ESP32-S3 Sense camera
-riding on the arm, mounted upside down. Body turns alone overshot; head aiming is untested.
+Dopamine buttons on the live page (or keys r / p): a pulse of reward or punishment reaches the
+synapses of the running connectome circuits (class Plastic). Synapses used in the last seconds
+are strengthened by reward and weakened by punishment, so a reward while the dog pursues makes
+the pursuit circuit turn harder and the looming circuit fire sooner; punishments weaken them
+until the dog no longer turns to the target or grabs it. Nothing is saved between runs, and
+rules and baselines (no synapses) do not learn.
 """
 
 import argparse
@@ -35,6 +32,7 @@ import threading
 import time
 import webbrowser
 
+import numpy as np
 from dog_follow import view
 from dog_follow.camera import CMD_SAMPLE, Camera, FrameReader
 from dog_follow.cli import build_parser
@@ -161,27 +159,122 @@ ap.add_argument(
     "2026-11-11; fly-compass uses the same). Only --search reads the yaw",
 )
 ap.add_argument(
-    "--arousal",
-    choices=["fixed", "dopamine"],
-    default="fixed",
-    help="fixed: the pursuit circuit runs at full arousal (as before). dopamine: arousal = "
-    "0.9 + 0.1 * valence: neutral aims at 80 %% of full strength, a fully rewarded target at "
-    "100 %%. (Below about 0.6 the fitted pursuit circuit turns the wrong way, so it stays above.)",
-)
-ap.add_argument(
     "--fly",
     action="store_true",
-    help="shorthand: --brain connectome --strike connectome --search connectome --arousal dopamine",
+    help="shorthand: --brain connectome --strike connectome --search connectome",
 )
 ap.add_argument("--sim", action="store_true", help="aim at simulated targets, no robot, and exit")
 args = ap.parse_args()
 if args.fly:
     args.brain = args.strike = args.search = "connectome"
-    args.arousal = "dopamine"
 DOG, CAM = args.dog, args.cam
 DEG_PER_PX = 60 / 320  # the camera's 60 degree view over 320 columns (the rule's comment)
 PAN_LIMIT = 40
 RUNS = __file__.replace("fetch.py", "runs.jsonl")
+
+
+TRACE_S = 3.0  # how long a synapse stays eligible after it was used (wall-clock seconds)
+ETA, GAIN_MIN, GAIN_MAX = 0.2, 0.2, 1.25  # learning rate; a synapse stays within these x its count
+
+
+class Plastic:
+    """Dopamine-gated plasticity on a connectome circuit's own synapses (three-factor rule).
+
+    Each synapse onto an output neuron keeps an eligibility trace, fading over TRACE_S:
+    presynaptic rate x how much that output neuron carried the command just given x the
+    synapse's sign. It is positive where the synapse pushed the command the way it went. A
+    dopamine pulse (+1 reward, -1 punishment) multiplies each synapse by 1 + ETA * dopamine * e,
+    with e = trace / (|trace| + the median |trace|): reward strengthens what drove the behaviour
+    and weakens what opposed it; punishment does the reverse. Signs never flip (Dale's law) and
+    no synapse is created. ASSUMED, not from the connectome: the rule itself and its three
+    constants; the fly's dopamine acts mainly in the mushroom body, which this repo has no
+    circuit pack for."""
+
+    def __init__(self, circuit):
+        self.c, self.W0 = circuit, circuit._W.copy()
+        # Plastic: the synapses onto the circuit's output neurons (DNa02 for pursuit, the giant
+        # fibres for looming), as dopamine in the fly acts on the synapses onto the mushroom
+        # body's output neurons. Letting every active synapse learn also strengthened the drive
+        # onto inhibitory cells: rewards made the looming circuit fire LATER (simulated).
+        self.pursuit = pursuit = not hasattr(circuit, "_gf")  # looming has giant fibres
+        self.out = out = np.asarray(circuit._dn if pursuit else circuit._gf)
+        self.mask = np.zeros_like(self.W0, dtype=bool)
+        self.mask[out] = self.W0[out] != 0
+        circuit.reset()  # the output neurons' rates with nothing in view: the baseline
+        circuit.step(None, 0.5) if pursuit else circuit.step(0.0, 0.0, 0.5)
+        self.rest = circuit.r.copy()
+        circuit.reset()
+        self.E, self.t = np.zeros_like(self.W0), None  # no trace yet
+
+    def trace(self, now=None):
+        """Call after the circuit was stepped: note which synapses are in use."""
+        now = time.monotonic() if now is None else now
+        keep = 0.0 if self.t is None else math.exp(-(now - self.t) / TRACE_S)
+        r = self.c.r
+        # How much each output neuron carried the command the circuit just gave. Pursuit: the
+        # command is the left-right DNa02 difference d, so left counts +d and right -d (each
+        # DNa02 alone barely leaves its resting rate, and its sign flipped from pulse to pulse).
+        # Looming: each giant fibre's rate above rest.
+        post = np.zeros_like(r)
+        if self.pursuit:
+            # d as the circuit computes its turn: averaged with the mirrored copy of the brain
+            # (one fly's two halves are unequal; see PursuitCircuit). The mirrored copy saw the
+            # target on the other side, so its neurons carry the command with the opposite sign.
+            m = self.c.r_mirror
+            d = 0.5 * ((r[self.out[0]] - r[self.out[1]]) - (m[self.out[0]] - m[self.out[1]]))
+            post[self.out] = d, -d
+            pushed = np.outer(post, r) - np.outer(post, m)
+        else:
+            post[self.out] = r[self.out] - self.rest[self.out]
+            pushed = np.outer(post, r)
+        # x the presynaptic rate x the synapse's sign: positive where the synapse pushed the
+        # command the way it went
+        credit = pushed * np.sign(self.W0) * self.mask
+        self.E = keep * self.E + (1 - keep) * credit
+        self.t = now
+
+    def dopamine(self, da, now=None):
+        now = time.monotonic() if now is None else now
+        used = np.abs(self.E[self.E != 0])
+        if used.size == 0:
+            return
+        e = self.E / (np.abs(self.E) + np.median(used)) * math.exp(-(now - self.t) / TRACE_S)
+        gain = np.divide(self.c._W, self.W0, out=np.ones_like(self.W0), where=self.W0 != 0)
+        self.c._W[:] = self.W0 * np.clip(gain * (1 + ETA * da * e), GAIN_MIN, GAIN_MAX)
+
+    def change(self):
+        """Mean strength of the synapses that have changed, relative to the connectome (1 = none)."""
+        gain = np.divide(self.c._W, self.W0, out=np.ones_like(self.W0), where=self.W0 != 0)
+        moved = gain[np.abs(gain - 1) > 1e-6]
+        return float(moved.mean()) if moved.size else 1.0
+
+
+plastic: dict[int, Plastic] = {}  # id(circuit) -> its plasticity; only connectome circuits learn
+
+
+def learning(circuit):
+    """Give a connectome circuit plastic synapses (once, when it is built) and return it."""
+    plastic[id(circuit)] = Plastic(circuit)
+    return circuit
+
+
+def learn(circuit, now=None):
+    """Note the circuit's activity for the eligibility trace (no-op for rules and baselines)."""
+    if id(circuit) in plastic:
+        plastic[id(circuit)].trace(now)
+
+
+def interest(brain):
+    """How strongly the pursuit circuit now turns toward a target 20 deg to the side, relative
+    to the untrained connectome: read from the circuit, not stored. 1 for rules and baselines."""
+    pl = plastic.get(id(brain))
+    if pl is None:
+        return 1.0
+    now, base = pl.c._W.copy(), 0.0
+    pl.c._W[:] = pl.W0
+    base = pl.c.steady_turn(math.radians(20), t=0.13)
+    pl.c._W[:] = now
+    return pl.c.steady_turn(math.radians(20), t=0.13) / base if base else 1.0
 
 
 def make_brain(name, seed):
@@ -192,24 +285,24 @@ def make_brain(name, seed):
     return (
         ProportionalSteer()
         if name == "baseline"
-        else PursuitCircuit.from_pack("pursuit", name, seed)
+        else learning(PursuitCircuit.from_pack("pursuit", name, seed))
     )
 
 
-def turn_step(brain, err_px, arousal=1.0):
-    """Degrees the brain wants to turn (+ = left) for a target err_px right of the claw column.
-    To turn AWAY from a target, pass the mirrored error (-err_px)."""
+def turn_step(brain, err_px):
+    """Degrees the brain wants to turn (+ = left) for a target err_px right of the claw column."""
     if brain is None:
         return -0.15 * err_px
     bearing = math.radians(-err_px * DEG_PER_PX)
     brain.reset()
     step, dt = 0.0, 0.01
     for _ in range(round(args.aim_s / dt)):
-        step += math.degrees(brain.step(bearing, dt, arousal=arousal).turn) * dt
+        step += math.degrees(brain.step(bearing, dt).turn) * dt
+    learn(brain)
     return step
 
 
-def aim_step(brain, pan, err_px, arousal=1.0):
+def aim_step(brain, pan, err_px):
     """New head pan (deg, + = left) for a target err_px right of the claw column."""
     if brain is None:
         step = -0.15 * err_px
@@ -218,7 +311,8 @@ def aim_step(brain, pan, err_px, arousal=1.0):
         brain.reset()
         step, dt = 0.0, 0.01
         for _ in range(round(args.aim_s / dt)):
-            step += math.degrees(brain.step(bearing, dt, arousal=arousal).turn) * dt
+            step += math.degrees(brain.step(bearing, dt).turn) * dt
+        learn(brain)
     return max(-PAN_LIMIT, min(PAN_LIMIT, round(pan + args.pan_sign * step)))
 
 
@@ -254,7 +348,7 @@ def make_loom(name, seed):
     return (
         ProximityThreshold()
         if name == "baseline"
-        else EscapeCircuit.from_pack("escape", name, seed)
+        else learning(EscapeCircuit.from_pack("escape", name, seed))
     )
 
 
@@ -270,24 +364,29 @@ def loom_inputs(width, err_px):
     )
 
 
+def approach_fires(m, rng, n=20):
+    """Walking approaches as on the robot: 0.8 s bursts (box grows), 1.5 s still, 10 frames/s,
+    3 px of box jitter, the same low-pass as on the robot. Sorted widths at which ``m`` fired."""
+    hits = []
+    for _ in range(n):
+        m.reset()
+        w, sm, fired = 0.05, 0.05, None
+        while w < 0.26 and fired is None:
+            for k in range(23):
+                w += 0.004 if k < 8 else 0.0
+                sm += 0.1 / (LOOM_SMOOTH_S + 0.1) * (w + rng.gauss(0, 3 / 320) - sm)
+                out = m.step(*loom_inputs(sm, 0), 0.1 / args.loom_speedup)
+                if out.trigger and fired is None:
+                    fired = w
+        hits += [] if fired is None else [fired]
+    return sorted(hits)
+
+
 def simulate_strike():
-    """Walking approach as on the robot: 0.8 s bursts (box grows), 1.5 s still, 10 frames/s,
-    3 px of box jitter, the same low-pass as on the robot."""
     print(f"\n{'strike':<11} fires in / at width (share of picture; grabs happened at 0.17)")
     for name in [*FLY, "baseline"]:
         for seed in [0] if name in ("connectome", "baseline") else [0, 1]:
-            rng, hits = random.Random(3), []
-            for _ in range(20):
-                m, w, sm, fired = make_loom(name, seed), 0.05, 0.05, None
-                while w < 0.26 and fired is None:
-                    for k in range(23):
-                        w += 0.004 if k < 8 else 0.0
-                        sm += 0.1 / (LOOM_SMOOTH_S + 0.1) * (w + rng.gauss(0, 3 / 320) - sm)
-                        out = m.step(*loom_inputs(sm, 0), 0.1 / args.loom_speedup)
-                        if out.trigger and fired is None:
-                            fired = w
-                hits += [] if fired is None else [fired]
-            hits.sort()
+            hits = approach_fires(make_loom(name, seed), random.Random(3))
             where = f"earliest {hits[0]:.3f}, median {hits[len(hits) // 2]:.3f}" if hits else ""
             print(f"{name + str(seed):<11} {len(hits):>2}/20 approaches  {where}")
 
@@ -308,6 +407,40 @@ def simulate_search():
         print(f"{name:<11} {' '.join(f'{e:5.1f}' for e in errs)}")
 
 
+def simulate_learning():
+    """Dopamine on the circuits' synapses, with a made-up clock: the dog looks at a target 20 deg
+    to the left once a second while the object grows in the picture, and a pulse follows 1 s later."""
+    print(
+        f"\n{'learning':<11} pursuit: turn toward a 20 deg target, x the start | looming: fires in / at width"
+    )
+
+    def fires_at(m):
+        hits = approach_fires(m, random.Random(3))
+        return f"{len(hits):>2}/20 at {hits[len(hits) // 2]:.3f}" if hits else " 0/20"
+
+    plastic.clear()  # the simulations above left circuits with traces on the real clock
+    for name in FLY:
+        brain, loom, clock = make_brain(name, args.seed), make_loom(name, args.seed), 0.0
+        row = [f"start x{interest(brain):.2f} | {fires_at(loom)}"]
+        for label, da, n in (("3 rewards", 1, 3), ("6 punishes", -1, 6), ("6 more", -1, 6)):
+            for _ in range(n):
+                loom.reset()
+                for k in range(40):  # 4 s of pursuing while the object grows
+                    clock += 0.1
+                    loom.step(*loom_inputs(0.08 + 0.002 * k, 0), 0.1 / args.loom_speedup)
+                    learn(loom, clock)
+                    if k % 10 == 0:  # one look, as turn_step does it
+                        brain.reset()
+                        brain.step(math.radians(20), args.aim_s)
+                        learn(brain, clock)
+                clock += 1.0
+                for pl in plastic.values():
+                    pl.dopamine(da, clock)
+            row.append(f"{label} x{interest(brain):.2f} | {fires_at(loom)}")
+        plastic.clear()
+        print(f"{name:<11} " + "   ".join(row))
+
+
 def make_compass(name, seed):
     if name == "side":
         return None
@@ -322,9 +455,6 @@ def make_compass(name, seed):
 
 def wrap_deg(d):
     return (d + 180.0) % 360.0 - 180.0
-
-
-AVOID_BELOW = -0.3  # valence under this: the target is aversive
 
 
 TARGET = "#b4c06a"  # the yellow-green cylinder, hue ~68
@@ -342,7 +472,7 @@ must be to grab it. Top lines: what the dog is doing now.</p>
 <p><button onclick="fetch('/reward',{method:'POST'})" style="font:18px system-ui;padding:8px 18px;
 background:#2a6;color:#fff;border:0;border-radius:6px">Good: dopamine (r)</button>
 <button onclick="fetch('/punish',{method:'POST'})" style="font:18px system-ui;padding:8px 18px;
-background:#b33;color:#fff;border:0;border-radius:6px">Bad: avoid it (p)</button></p>
+background:#b33;color:#fff;border:0;border-radius:6px">Bad: punish (p)</button></p>
 <p><button onclick="fetch('/stop',{method:'POST'})" style="font:bold 22px system-ui;padding:12px 60px;
 background:#e00;color:#fff;border:0;border-radius:6px">STOP (s, space or Esc)</button></p>
 <img src="/stream" style="width:min(96vw,900px)">
@@ -350,64 +480,7 @@ background:#e00;color:#fff;border:0;border-radius:6px">STOP (s, space or Esc)</b
 if(k){e.preventDefault();fetch('/'+k,{method:'POST'})}}</script></body>"""
 
 state = {"phase": "starting", "doing": "", "moves": 0, "seen": None, "box": None, "loom": None}
-memory = {}  # target colour -> valence; starts neutral on every run (nothing is saved)
-# What dopamine acts on besides the target: how hard the dog does each kind of action.
-# 1 = as tuned; reward within a few seconds of an action raises it, punishment lowers it.
-vigor = {"turn": 1.0, "walk": 1.0, "grab": 1.0}
-recent: list[tuple[float, str]] = []  # (time, action) of the last moves: the eligibility trace
-TRACE_S, VIGOR_STEP, VIGOR_MIN, VIGOR_MAX = 3.0, 0.3, 0.5, 1.6
-
-
-def did(action):
-    recent.append((time.monotonic(), action))
-    del recent[:-20]
-
-
-def eligibility(now):
-    """How much each action is to credit or blame: 1 just after it, fading over TRACE_S."""
-    e = dict.fromkeys(vigor, 0.0)
-    for t, action in recent:
-        e[action] = max(e[action], math.exp(-(now - t) / TRACE_S))
-    return e
-
-
 fly = {"loom_drive": 0.0, "loom_t": -1e9, "heading": 0.0, "target_heading": None, "events": []}
-
-
-def valence():
-    return memory.get(TARGET, 0.0)
-
-
-def dopamine(good):
-    """Reward (PAM-like) pulls the target's valence toward +1, punishment (PPL1-like) toward -1;
-    a punishment from neutral makes the target aversive at once. Both also act on what the dog
-    just did (three-factor rule: change = dopamine x eligibility): a reward while it walks up
-    to the target makes the next walks longer, one after a turn makes turns stronger, one after
-    a grab makes it grab sooner; a punishment does the opposite."""
-    v = valence()
-    v = v + 0.4 * (1 - v) if good else v - 0.6 * (1 + v)
-    memory[TARGET] = round(v, 3)
-    for action, e in eligibility(time.monotonic()).items():
-        step = VIGOR_STEP * e * (1 if good else -1)
-        vigor[action] = round(min(VIGOR_MAX, max(VIGOR_MIN, vigor[action] + step)), 2)
-    fly["width"] = None  # a jump in grab vigor must not look like a loom: start afresh
-    fly["events"].append(
-        {
-            "t": time.strftime("%H:%M:%S"),
-            "good": good,
-            "phase": state["phase"],
-            "valence": memory[TARGET],
-            "vigor": dict(vigor),
-        }
-    )
-    say(
-        "dopamine" if good else "punished",
-        f"valence {memory[TARGET]:+.2f}  " + "  ".join(f"{k} x{v:.2f}" for k, v in vigor.items()),
-    )
-
-
-def arousal():
-    return 1.0 if args.arousal == "fixed" else min(1.0, max(0.8, 0.9 + 0.1 * valence()))
 
 
 log: list[str] = []
@@ -431,6 +504,24 @@ def look(reader):
     return out.get("overlay"), out.get("box")
 
 
+def dopamine(good):
+    """A dopamine pulse from the page's buttons: reward (+1) or punishment (-1). All it does is
+    reach the circuits' synapses (Plastic.dopamine); nothing else is stored."""
+    for pl in plastic.values():
+        pl.dopamine(1 if good else -1)
+    fly["width"] = None  # changed looming synapses must not look like a loom: start afresh
+    change = "  ".join(
+        f"{type(pl.c).__name__} synapses x{pl.change():.2f}" for pl in plastic.values()
+    )
+    fly["events"].append(
+        {"t": time.strftime("%H:%M:%S"), "good": good, "phase": state["phase"], "synapses": change}
+    )
+    say(
+        "dopamine" if good else "punished",
+        change or "no connectome circuit is running: nothing learns",
+    )
+
+
 def viewer(reader, preview, loom):
     last = time.monotonic()
     while not stop.is_set():
@@ -444,8 +535,7 @@ def viewer(reader, preview, loom):
                 fly["width"] = None
                 fly["loom_drive"] = 0.0
             elif loom is not None:  # the looming circuit sees every frame, sped up (--loom-speedup)
-                # grab vigor: after a rewarded grab the same object counts as larger
-                width = (box[2] - box[0]) / img.width * vigor["grab"]
+                width = (box[2] - box[0]) / img.width
                 if fly.get("width") is None:
                     loom.reset()
                     fly["width"] = width
@@ -454,6 +544,7 @@ def viewer(reader, preview, loom):
                 fly["width"] += dt / (LOOM_SMOOTH_S + dt) * (width - fly["width"])
                 err = (box[0] + box[2]) / 2 - CLAW_X
                 out = loom.step(*loom_inputs(fly["width"], err), dt / args.loom_speedup)
+                learn(loom)
                 fly["loom_drive"] = out.drive / out.threshold if out.threshold else 0.0
                 if out.trigger or fly["loom_drive"] >= 1.0:
                     fly["loom_t"] = now
@@ -477,10 +568,11 @@ def viewer(reader, preview, loom):
                 [
                     f"NOW: {state['phase'].upper()}  {state['doing']}",
                     f"target: {where}   moves {state['moves']}/{MAX_MOVES}",
-                    f"valence {valence():+.2f}  "
-                    + " ".join(f"{k} x{v:.2f}" for k, v in vigor.items())
-                    + f"  arousal {arousal():.2f}  "
-                    f"loom {fly['loom_drive']:.2f}  heading {fly['heading']:+.0f}"
+                    "".join(
+                        f"{type(pl.c).__name__} synapses x{pl.change():.2f}  "
+                        for pl in plastic.values()
+                    )
+                    + f"loom {fly['loom_drive']:.2f}  heading {fly['heading']:+.0f}"
                     + (
                         ""
                         if fly["target_heading"] is None
@@ -501,8 +593,6 @@ def main():
         "brain": args.brain,
         "strike": args.strike,
         "search": args.search,
-        "arousal": args.arousal,
-        "valence_start": valence(),
         "seed": args.seed,
         "aim_s": args.aim_s,
         "aim_errors_px": [],
@@ -571,10 +661,6 @@ def main():
     def burst(gait, secs):
         state["moves"] += 1
         fly["turning"] = gait.startswith("kvt")
-        action = "turn" if fly["turning"] else "walk" if gait == "kwkF" else None
-        if action:  # dopamine-learned vigor; capped: the dog is on a table
-            secs = min(1.0, secs * vigor[action])
-            did(action)
         cmd(gait)
         nap(secs)
         cmd("kup")
@@ -588,7 +674,7 @@ def main():
         cmd("i 1 0")
         cmd(f"i 2 {CLAW_SHUT}")
         nap(2.5)  # camera exposure + stand
-        lost, last_side, pan, away = 0, "R", 0, None
+        lost, last_side, pan = 0, "R", 0
         rounds = {"n": 1, "t": time.monotonic()}
 
         def next_round(end):
@@ -605,8 +691,7 @@ def main():
                             "moves": state["moves"],
                             "seconds": round(now - rounds["t"], 1),
                             "dopamine": fly["events"],
-                            "valence_end": valence(),
-                            "vigor_end": dict(vigor),
+                            "interest_end": round(interest(brain), 2),
                         }
                     )
                     + "\n"
@@ -628,19 +713,8 @@ def main():
                     continue
                 break
             box = state["box"]
-            avoid = valence() < AVOID_BELOW
-            if not avoid:
-                away = None
             if box is None:
                 lost += 1
-                if lost > 8 and avoid:
-                    say("avoided", "the aversive target is out of sight")
-                    run["end"] = "avoided"
-                    away = None
-                    if next_round("avoided"):
-                        lost = 0
-                        continue
-                    break
                 if lost > 8:
                     side, secs = last_side, 0.6
                     if fly["target_heading"] is not None:
@@ -663,26 +737,20 @@ def main():
             err = cx - CLAW_X  # + = target is to the right of the claw
             wide = box[2] - box[0]
             remember(err)
-            if avoid:  # punished: turn away from it, and back off if it is close
-                if wide >= 0.6 * args.grab_width:
-                    say("avoiding", f"backing off ({wide}px wide, valence {valence():+.2f})")
-                    burst("kbk", 0.8)
-                else:
-                    # Mirrored target: the brain turns away. The first choice is kept until the
-                    # target is out of sight: choosing anew each look, the dog wobbled left and
-                    # right in place (robot run of 14:57 on 2026-12-05).
-                    if away is None:
-                        away = "L" if turn_step(brain, -err, arousal()) > 0 else "R"
-                    side, want = away, 20.0
-                    say("avoiding", f"turning {'left' if side == 'L' else 'right'} away from it")
-                    burst(f"kvt{side}", max(0.3, min(0.6, 0.15 + abs(want) / args.turn_dps)))
+            keen = interest(brain)
+            if keen < 0.3:  # punished until the pursuit circuit no longer turns to the target
+                say(
+                    "ignoring",
+                    f"the pursuit circuit turns to it {keen:.0%} as hard as at the start",
+                )
+                state["moves"] += 1
+                nap(1.5)
                 continue
             if loom is None:
-                ready = bottom >= GRAB_Y and wide * vigor["grab"] >= args.grab_width
+                ready = bottom >= GRAB_Y and wide >= args.grab_width
             else:  # the looming circuit fired (or is above threshold) in the last 6 s
                 ready = time.monotonic() - fly["loom_t"] < 6.0
             if ready and abs(err) <= X_TOL:
-                did("grab")
                 if args.grab == "pick":
                     say(
                         "grabbing",
@@ -720,7 +788,7 @@ def main():
                     err = (box[0] + box[2]) / 2 - CLAW_X
                     if abs(err) <= X_TOL:
                         break
-                    pan = aim["pan"] = aim_step(brain, pan, err, arousal())
+                    pan = aim["pan"] = aim_step(brain, pan, err)
                     say("grabbing", f"re-aim to {pan} deg: target {err:+.0f}px off")
                     cmd(f"i 0 {pan}")
                     nap(0.8)
@@ -737,7 +805,7 @@ def main():
                 break
             if abs(err) > X_TOL and args.aim == "body":
                 last_side = "L" if err < 0 else "R"
-                want = turn_step(brain, err, arousal())  # + = left
+                want = turn_step(brain, err)  # + = left
                 # Run of 14:30 on 2026-12-05: sixteen 0.15 s bursts did not turn the dog at all,
                 # one 0.30 s burst moved the target 106 px (about 20 deg). So: dead time + rate.
                 secs = max(0.24, min(0.5, 0.15 + abs(want) / args.turn_dps))
@@ -758,8 +826,7 @@ def main():
                     pan = aim["pan"] = 0
                     cmd("i 0 0")
                 else:  # positive pan = head left; 0.15 deg/px is a bit under the 60deg/320px fov
-                    pan = aim["pan"] = aim_step(brain, pan, err, arousal())
-                    did("turn")
+                    pan = aim["pan"] = aim_step(brain, pan, err)
                     state["moves"] += 1
                     run["aim_errors_px"].append(round(err))
                     say(f"aiming head [{args.brain}]", f"to {pan} deg: target {err:+.0f}px off")
@@ -781,8 +848,7 @@ def main():
                 moves=state["moves"],
                 seconds=round(time.monotonic() - t0, 1),
                 dopamine=fly["events"],
-                valence_end=valence(),
-                vigor_end=dict(vigor),
+                interest_end=round(interest(brain), 2),
             )
             with open(RUNS, "a") as f:
                 f.write(json.dumps(run) + "\n")
@@ -799,5 +865,6 @@ if __name__ == "__main__":
         simulate()
         simulate_strike()
         simulate_search()
+        simulate_learning()
     else:
         main()
