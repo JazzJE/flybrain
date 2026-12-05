@@ -6,6 +6,16 @@ the claw tips (bottom of the image), then open claw, lower, close, lift.
 uv run python scripts/arm-fetch/fetch.py [--dog PORT] [--cam PORT]   # Ctrl-C stops and rests it
 uv run python scripts/arm-fetch/fetch.py --brain connectome          # the fly circuit aims the head
 uv run python scripts/arm-fetch/fetch.py --sim                       # aiming only, no robot: all brains
+uv run python scripts/arm-fetch/fetch.py --fly     # every decision by a fly circuit (see below)
+
+Fly circuits (FlyWire connectome packs), each with --seed'd shuffled / random wiring as controls:
+  --brain   pursuit circuit (LC10a -> AOTU019/025 -> DNa02) aims the head or body
+  --strike  looming circuit (LC4, LPLC2 -> giant fibre) decides when to grab
+  --search  compass ring (central complex) holds the dog's heading (IMU yaw as its cue) and
+            the target's direction in that frame, so a lost target is searched for that way
+Dopamine buttons on the live page (or keys r / p): reward raises the target's valence and the
+pursuit circuit's arousal; punish makes the target aversive: the dog turns away and does not
+grab it. The valence per target colour is kept in scripts/arm-fetch/valence.json.
 Every run appends one line to scripts/arm-fetch/runs.jsonl (brain, moves, aim errors, how it ended).
 
 Tried on a Bittle X+Arm (B10_250622) on a table, 2026-12-05, with a XIAO ESP32-S3 Sense camera
@@ -111,8 +121,59 @@ ap.add_argument(
     help="turn speed of the kvt gait after its 0.15 s dead time, deg/s. From one burst on "
     "2026-12-05 (0.30 s moved the target 106 px, about 20 deg); raise it if the dog overshoots",
 )
+FLY = ["connectome", "rewired", "random"]
+ap.add_argument(
+    "--strike",
+    choices=["rule", *FLY, "baseline"],
+    default="rule",
+    help="what decides to grab: rule = --grab-y and --grab-width; connectome / rewired / random = "
+    "the looming circuit (fires on a fast-growing object); baseline = a proximity threshold",
+)
+ap.add_argument(
+    "--loom-speedup",
+    type=float,
+    default=10.0,
+    help="the looming circuit is fitted on a hand rushing at the robot (about 5 proximity units/s); "
+    "a walking approach is 15x slower and never fires it. Frames are fed this many times faster. "
+    "ASSUMED; 10 makes the real wiring fire at 17.8 %% of the picture width (simulated walk), "
+    "where the 2026-12-05 grabs happened (17 %%)",
+)
+ap.add_argument(
+    "--search",
+    choices=["side", *FLY, "gyro"],
+    default="side",
+    help="how a lost target is searched for: side = turn toward where it was last seen in the "
+    "picture; connectome / rewired / random = the compass ring tracks the dog's heading (IMU yaw "
+    "as its landmark cue, as in fly-compass: the ring cannot dead-reckon on its own, see "
+    "compass_benchmark.json) and the dog turns back to where the target was in that frame; "
+    "gyro = the same with a plain integrator",
+)
+ap.add_argument(
+    "--yaw-sign",
+    type=int,
+    choices=[1, -1],
+    default=-1,
+    help="-1: this robot's firmware yaw grows clockwise (measured in flybrain-edge NOTES.md, "
+    "2026-11-11; fly-compass uses the same). Only --search reads the yaw",
+)
+ap.add_argument(
+    "--arousal",
+    choices=["fixed", "dopamine"],
+    default="fixed",
+    help="fixed: the pursuit circuit runs at full arousal (as before). dopamine: arousal = "
+    "0.9 + 0.1 * valence: neutral aims at 80 %% of full strength, a fully rewarded target at "
+    "100 %%. (Below about 0.6 the fitted pursuit circuit turns the wrong way, so it stays above.)",
+)
+ap.add_argument(
+    "--fly",
+    action="store_true",
+    help="shorthand: --brain connectome --strike connectome --search connectome --arousal dopamine",
+)
 ap.add_argument("--sim", action="store_true", help="aim at simulated targets, no robot, and exit")
 args = ap.parse_args()
+if args.fly:
+    args.brain = args.strike = args.search = "connectome"
+    args.arousal = "dopamine"
 DOG, CAM = args.dog, args.cam
 DEG_PER_PX = 60 / 320  # the camera's 60 degree view over 320 columns (the rule's comment)
 PAN_LIMIT = 40
@@ -131,19 +192,20 @@ def make_brain(name, seed):
     )
 
 
-def turn_step(brain, err_px):
-    """Degrees the brain wants to turn (+ = left) for a target err_px right of the claw column."""
+def turn_step(brain, err_px, arousal=1.0):
+    """Degrees the brain wants to turn (+ = left) for a target err_px right of the claw column.
+    To turn AWAY from a target, pass the mirrored error (-err_px)."""
     if brain is None:
         return -0.15 * err_px
     bearing = math.radians(-err_px * DEG_PER_PX)
     brain.reset()
     step, dt = 0.0, 0.01
     for _ in range(round(args.aim_s / dt)):
-        step += math.degrees(brain.step(bearing, dt).turn) * dt
+        step += math.degrees(brain.step(bearing, dt, arousal=arousal).turn) * dt
     return step
 
 
-def aim_step(brain, pan, err_px):
+def aim_step(brain, pan, err_px, arousal=1.0):
     """New head pan (deg, + = left) for a target err_px right of the claw column."""
     if brain is None:
         step = -0.15 * err_px
@@ -152,7 +214,7 @@ def aim_step(brain, pan, err_px):
         brain.reset()
         step, dt = 0.0, 0.01
         for _ in range(round(args.aim_s / dt)):
-            step += math.degrees(brain.step(bearing, dt).turn) * dt
+            step += math.degrees(brain.step(bearing, dt, arousal=arousal).turn) * dt
     return max(-PAN_LIMIT, min(PAN_LIMIT, round(pan + args.pan_sign * step)))
 
 
@@ -176,6 +238,92 @@ def simulate(n=200, max_steps=12):
         print(f"{name:<11} {ok / n:>6.0%} {sum(looks) / n:>6.1f} {sum(final) / n:>10.1f} deg")
 
 
+W_FAR, W_NEAR = 0.05, 0.22  # box width (share of the picture) mapped to proximity 0 and 1
+
+
+def make_loom(name, seed):
+    if name == "rule":
+        return None
+    from flybrain_models.escape import EscapeCircuit, ProximityThreshold
+
+    return (
+        ProximityThreshold()
+        if name == "baseline"
+        else EscapeCircuit.from_pack("escape", name, seed)
+    )
+
+
+def loom_inputs(width, err_px):
+    """(left, right) proximity for the looming circuit: a target to one side reaches that
+    side's LC4/LPLC2 more (as fly-snap's controller)."""
+    prox = min(1.0, max(0.0, (width - W_FAR) / (W_NEAR - W_FAR)))
+    b = math.radians(-err_px * DEG_PER_PX)  # + = left
+    half = math.radians(30)
+    return (
+        prox * (1.0 if b >= 0 else max(0.0, 1 + b / half)),
+        prox * (1.0 if b <= 0 else max(0.0, 1 - b / half)),
+    )
+
+
+def simulate_strike():
+    """Walking approach as on the robot: 0.8 s bursts (box grows), 1.5 s still, 10 frames/s."""
+    print(f"\n{'strike':<11} fires at width (share of picture; grabs happened at 0.17)")
+    for name in [*FLY, "baseline"]:
+        for seed in [0] if name in ("connectome", "baseline") else [0, 1]:
+            m, w, fired = make_loom(name, seed), 0.05, None
+            while w < 0.26 and fired is None:
+                for k in range(23):
+                    w += 0.004 if k < 8 else 0.0
+                    out = m.step(*loom_inputs(w, 0), 0.1 / args.loom_speedup)
+                    if out.trigger and fired is None:
+                        fired = w
+            print(f"{name + str(seed):<11} {'never' if fired is None else f'{fired:.3f}'}")
+
+
+def simulate_search():
+    """IMU-like yaw at 10 Hz (rate and the yaw as cue, as on the robot): turn left 60 deg, hold
+    2 s, turn right 90 deg, hold 2 s. Heading error at the end of each part."""
+    print(f"\n{'search':<11} heading error (deg) after: left 60, hold, right 90, hold")
+    for name in [*FLY, "gyro"]:
+        c, yaw, errs = make_compass(name, args.seed), 0.0, []
+        c.reset(0.0)
+        for rate, secs in [(120, 0.5), (0, 2.0), (-180, 0.5), (0, 2.0)]:
+            for _ in range(round(secs / 0.1)):
+                yaw += rate * 0.1
+                cue = math.radians(wrap_deg(yaw))
+                heading = math.degrees(c.step(math.radians(rate), 0.1, cue_rad=cue))
+            errs.append(abs(wrap_deg(heading - yaw)))
+        print(f"{name:<11} {' '.join(f'{e:5.1f}' for e in errs)}")
+
+
+def make_compass(name, seed):
+    if name == "side":
+        return None
+    from flybrain_models.compass import GyroIntegrator, RingAttractor
+
+    return (
+        GyroIntegrator()
+        if name == "gyro"
+        else RingAttractor.from_pack("central_complex", name, seed)
+    )
+
+
+def wrap_deg(d):
+    return (d + 180.0) % 360.0 - 180.0
+
+
+VALENCE_FILE = __file__.replace("fetch.py", "valence.json")
+AVOID_BELOW = -0.3  # valence under this: the target is aversive
+
+
+def load_valence():
+    try:
+        with open(VALENCE_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
 TARGET = "#b4c06a"  # the yellow-green cylinder, hue ~68
 # Measured with the arm at 0 (low) and the image turned 180: the claw tips sit at the bottom.
 CLAW_X, X_TOL = 200, 30  # image column the object should be centred on to land in the claw
@@ -188,9 +336,46 @@ view.PAGE = b"""<!doctype html><meta charset=utf-8><title>arm fetch</title>
 <body style="margin:0;background:#111;color:#ddd;font:15px system-ui;text-align:center">
 <p><b style="color:#7fbf3f">Box</b>: the target. <b style="color:#4af">Blue box</b>: where it
 must be to grab it. Top lines: what the dog is doing now.</p>
-<img src="/stream" style="width:min(96vw,900px)"></body>"""
+<p><button onclick="fetch('/reward',{method:'POST'})" style="font:18px system-ui;padding:8px 18px;
+background:#2a6;color:#fff;border:0;border-radius:6px">Good: dopamine (r)</button>
+<button onclick="fetch('/punish',{method:'POST'})" style="font:18px system-ui;padding:8px 18px;
+background:#b33;color:#fff;border:0;border-radius:6px">Bad: avoid it (p)</button></p>
+<img src="/stream" style="width:min(96vw,900px)">
+<script>onkeydown=e=>{if(e.key=='r'||e.key=='p')fetch(e.key=='r'?'/reward':'/punish',{method:'POST'})}
+</script></body>"""
 
-state = {"phase": "starting", "doing": "", "moves": 0, "seen": None, "box": None}
+state = {"phase": "starting", "doing": "", "moves": 0, "seen": None, "box": None, "loom": None}
+memory = load_valence()
+fly = {"loom_drive": 0.0, "loom_t": -1e9, "heading": 0.0, "target_heading": None, "events": []}
+
+
+def valence():
+    return memory.get(TARGET, 0.0)
+
+
+def dopamine(good):
+    """Reward (PAM-like) pulls the target's valence toward +1, punishment (PPL1-like) toward -1;
+    a punishment from neutral makes the target aversive at once."""
+    v = valence()
+    v = v + 0.4 * (1 - v) if good else v - 0.6 * (1 + v)
+    memory[TARGET] = round(v, 3)
+    with open(VALENCE_FILE, "w") as f:
+        json.dump(memory, f, indent=1)
+    fly["events"].append(
+        {
+            "t": time.strftime("%H:%M:%S"),
+            "good": good,
+            "phase": state["phase"],
+            "valence": memory[TARGET],
+        }
+    )
+    say("dopamine" if good else "punished", f"valence of the target now {memory[TARGET]:+.2f}")
+
+
+def arousal():
+    return 1.0 if args.arousal == "fixed" else min(1.0, max(0.8, 0.9 + 0.1 * valence()))
+
+
 log: list[str] = []
 stop = threading.Event()
 
@@ -212,11 +397,20 @@ def look(reader):
     return out.get("overlay"), out.get("box")
 
 
-def viewer(reader, preview):
+def viewer(reader, preview, loom):
+    last = time.monotonic()
     while not stop.is_set():
         img, box = look(reader)
         if img is not None:
             state["box"], state["seen"] = box, time.monotonic() if box else state["seen"]
+            now, dt, last = time.monotonic(), time.monotonic() - last, time.monotonic()
+            if loom is not None:  # the looming circuit sees every frame, sped up (--loom-speedup)
+                width = 0.0 if box is None else (box[2] - box[0]) / img.width
+                err = 0.0 if box is None else (box[0] + box[2]) / 2 - CLAW_X
+                out = loom.step(*loom_inputs(width, err), dt / args.loom_speedup)
+                fly["loom_drive"] = out.drive / out.threshold if out.threshold else 0.0
+                if out.trigger or fly["loom_drive"] >= 1.0:
+                    fly["loom_t"] = now
             d = ImageDraw.Draw(img)
             d.rectangle(
                 [CLAW_X - X_TOL, GRAB_Y, CLAW_X + X_TOL, img.height - 1], outline=(68, 170, 255)
@@ -237,6 +431,13 @@ def viewer(reader, preview):
                 [
                     f"NOW: {state['phase'].upper()}  {state['doing']}",
                     f"target: {where}   moves {state['moves']}/{MAX_MOVES}",
+                    f"valence {valence():+.2f}  arousal {arousal():.2f}  "
+                    f"loom {fly['loom_drive']:.2f}  heading {fly['heading']:+.0f}"
+                    + (
+                        ""
+                        if fly["target_heading"] is None
+                        else f"  target remembered at {fly['target_heading']:+.0f} deg"
+                    ),
                     *log[-3:],
                 ],
             )
@@ -245,9 +446,15 @@ def viewer(reader, preview):
 
 def main():
     brain = make_brain(args.brain, args.seed)
+    loom = make_loom(args.strike, args.seed)
+    compass = make_compass(args.search, args.seed)
     run = {
         "t": time.strftime("%Y-%m-%d %H:%M:%S"),
         "brain": args.brain,
+        "strike": args.strike,
+        "search": args.search,
+        "arousal": args.arousal,
+        "valence_start": valence(),
         "seed": args.seed,
         "aim_s": args.aim_s,
         "aim_errors_px": [],
@@ -257,12 +464,14 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     cam = Camera(CAM, FrameReader(), CMD_SAMPLE)
     cam.start()
-    preview = view.Preview(8771)
+    preview = view.Preview(
+        8771, actions={"reward": lambda: dopamine(True), "punish": lambda: dopamine(False)}
+    )
     print("live view:", preview.url, flush=True)
     webbrowser.open(preview.url)
-    threading.Thread(target=viewer, args=(cam.reader, preview), daemon=True).start()
+    threading.Thread(target=viewer, args=(cam.reader, preview, loom), daemon=True).start()
 
-    bot = Bittle(open_transport(port=DOG))
+    bot = Bittle(open_transport(port=DOG), yaw_sign=args.yaw_sign)
     bot.connect(boot_timeout=12.0)
 
     def cmd(text):
@@ -273,6 +482,34 @@ def main():
     bot.send(b"XAd\n", echo="X", timeout=3)
 
     aim = {"pan": 0}
+
+    def compass_loop():
+        """Feed the compass ring the turning rate from the IMU's yaw (the firmware prints no raw
+        gyro rate) and the yaw itself as its landmark cue, as fly-compass does."""
+        prev = yaw0 = None
+        while not stop.is_set():
+            s = bot.latest_sample()
+            if s is not None and (prev is None or s.t > prev.t):
+                yaw0 = s.yaw_deg if yaw0 is None else yaw0
+                cue = math.radians(wrap_deg(s.yaw_deg - yaw0))  # + = left, 0 = start heading
+                if prev is not None:
+                    dt = s.t - prev.t
+                    omega = math.radians(wrap_deg(s.yaw_deg - prev.yaw_deg)) / dt  # + = left
+                    if dt < 1.0:
+                        fly["heading"] = math.degrees(compass.step(omega, dt, cue_rad=cue))
+                prev = s
+            time.sleep(0.02)
+
+    if compass is not None:
+        compass.reset(0.0)
+        bot.poll_imu(10.0)
+        threading.Thread(target=compass_loop, daemon=True).start()
+
+    def remember(err):
+        """Where the target is in the compass frame: heading + camera direction + bearing."""
+        if compass is not None:
+            cam_deg = args.pan_sign * aim["pan"]  # the camera's angle, + = left
+            fly["target_heading"] = wrap_deg(fly["heading"] + cam_deg - err * DEG_PER_PX)
 
     def burst(gait, secs):
         state["moves"] += 1
@@ -303,6 +540,8 @@ def main():
                             "round": rounds["n"],
                             "moves": state["moves"],
                             "seconds": round(now - rounds["t"], 1),
+                            "dopamine": fly["events"],
+                            "valence_end": valence(),
                         }
                     )
                     + "\n"
@@ -313,6 +552,7 @@ def main():
             rounds.update(n=rounds["n"] + 1, t=now)
             state["moves"] = 0
             run["aim_errors_px"] = []
+            fly["events"] = []
             return True
 
         while not stop.is_set():
@@ -323,11 +563,30 @@ def main():
                     continue
                 break
             box = state["box"]
+            avoid = valence() < AVOID_BELOW
             if box is None:
                 lost += 1
+                if lost > 8 and avoid:
+                    say("avoided", "the aversive target is out of sight")
+                    run["end"] = "avoided"
+                    if next_round("avoided"):
+                        lost = 0
+                        continue
+                    break
                 if lost > 8:
-                    say("searching", f"turning {last_side} to look")
-                    burst(f"kvt{last_side}", 0.6)
+                    side, secs = last_side, 0.6
+                    if fly["target_heading"] is not None:
+                        want = wrap_deg(fly["target_heading"] - fly["heading"])  # + = left
+                        if abs(want) > 10:  # nearly ahead and still unseen: fall back to side
+                            side = "L" if want > 0 else "R"
+                            secs = max(0.24, min(0.6, 0.15 + abs(want) / args.turn_dps))
+                        say(
+                            f"searching [{args.search}]",
+                            f"remembered {want:+.0f} deg: turning {side}",
+                        )
+                    else:
+                        say("searching", f"turning {last_side} to look")
+                    burst(f"kvt{side}", secs)
                     lost = 0
                 time.sleep(0.2)
                 continue
@@ -335,9 +594,27 @@ def main():
             cx, bottom = (box[0] + box[2]) / 2, box[3]
             err = cx - CLAW_X  # + = target is to the right of the claw
             wide = box[2] - box[0]
-            if bottom >= GRAB_Y and wide >= args.grab_width and abs(err) <= X_TOL:
+            remember(err)
+            if avoid:  # punished: turn away from it, and back off if it is close
+                if wide >= 0.6 * args.grab_width:
+                    say("avoiding", f"backing off ({wide}px wide, valence {valence():+.2f})")
+                    burst("kbk", 0.8)
+                else:
+                    want = turn_step(brain, -err, arousal())  # mirrored target: turn away
+                    side = "L" if want > 0 else "R"
+                    say("avoiding", f"turning {'left' if side == 'L' else 'right'} away from it")
+                    burst(f"kvt{side}", max(0.3, min(0.6, 0.15 + abs(want) / args.turn_dps)))
+                continue
+            if loom is None:
+                ready = bottom >= GRAB_Y and wide >= args.grab_width
+            else:  # the looming circuit fired (or is above threshold) in the last 6 s
+                ready = time.monotonic() - fly["loom_t"] < 6.0
+            if ready and abs(err) <= X_TOL:
                 if args.grab == "pick":
-                    say("grabbing", f"Petoi pick (object {wide}px wide, bottom {bottom})")
+                    say(
+                        "grabbing",
+                        f"Petoi pick [{args.strike}] (object {wide}px wide, bottom {bottom})",
+                    )
                     cmd(f"i 0 {pan}")
                     if args.step_in > 0:  # the pick closed 3 to 5 cm short (video of 14:28)
                         say("grabbing", f"step in {args.step_in:.2f}s")
@@ -347,6 +624,7 @@ def main():
                     )  # pickF walks off; pick stays in place
                     time.sleep(7)
                     run["end"] = "grab sequence done"
+                    fly["loom_t"] = -1e9  # the next round needs a new loom
                     say("done", "pick finished - is the cylinder in the claw?")
                     time.sleep(4)
                     if next_round("grab sequence done"):
@@ -371,7 +649,7 @@ def main():
                     err = (box[0] + box[2]) / 2 - CLAW_X
                     if abs(err) <= X_TOL:
                         break
-                    pan = aim["pan"] = aim_step(brain, pan, err)
+                    pan = aim["pan"] = aim_step(brain, pan, err, arousal())
                     say("grabbing", f"re-aim to {pan} deg: target {err:+.0f}px off")
                     cmd(f"i 0 {pan}")
                     time.sleep(0.8)
@@ -382,12 +660,13 @@ def main():
                 cmd("i 1 60")
                 time.sleep(1.5)
                 run["end"] = "grab sequence done"
+                fly["loom_t"] = -1e9  # the next round needs a new loom
                 say("done", "lifted - is the cylinder in the claw?")
                 time.sleep(4)
                 break
             if abs(err) > X_TOL and args.aim == "body":
                 last_side = "L" if err < 0 else "R"
-                want = turn_step(brain, err)  # + = left
+                want = turn_step(brain, err, arousal())  # + = left
                 # Run of 14:30 on 2026-12-05: sixteen 0.15 s bursts did not turn the dog at all,
                 # one 0.30 s burst moved the target 106 px (about 20 deg). So: dead time + rate.
                 secs = max(0.24, min(0.5, 0.15 + abs(want) / args.turn_dps))
@@ -408,7 +687,7 @@ def main():
                     pan = aim["pan"] = 0
                     cmd("i 0 0")
                 else:  # positive pan = head left; 0.15 deg/px is a bit under the 60deg/320px fov
-                    pan = aim["pan"] = aim_step(brain, pan, err)
+                    pan = aim["pan"] = aim_step(brain, pan, err, arousal())
                     state["moves"] += 1
                     run["aim_errors_px"].append(round(err))
                     say(f"aiming head [{args.brain}]", f"to {pan} deg: target {err:+.0f}px off")
@@ -419,13 +698,19 @@ def main():
                 near = GRAB_Y - bottom < 40
                 say(
                     "walking",
-                    f"forward: bottom {bottom}/{GRAB_Y}, width {wide}/{args.grab_width}px",
+                    f"forward: bottom {bottom}/{GRAB_Y}, width {wide}/{args.grab_width}px"
+                    + ("" if loom is None else f", loom {fly['loom_drive']:.2f}"),
                 )
                 burst("kwkF", 0.3 if near else 0.8)
     finally:
         stop.set()
         if not run.pop("logged", False):
-            run.update(moves=state["moves"], seconds=round(time.monotonic() - t0, 1))
+            run.update(
+                moves=state["moves"],
+                seconds=round(time.monotonic() - t0, 1),
+                dopamine=fly["events"],
+                valence_end=valence(),
+            )
             with open(RUNS, "a") as f:
                 f.write(json.dumps(run) + "\n")
         say("resting", "")
@@ -436,4 +721,9 @@ def main():
 
 
 if __name__ == "__main__":
-    simulate() if args.sim else main()
+    if args.sim:
+        simulate()
+        simulate_strike()
+        simulate_search()
+    else:
+        main()
