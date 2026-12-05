@@ -75,9 +75,27 @@ ap.add_argument(
 ap.add_argument(
     "--grab-y",
     type=int,
-    default=236,
-    help="grab when the object's lower edge is at or below this row (of 240). 205, the first "
-    "value, closed the claw about a step short on 2026-12-05 (recorded frames)",
+    default=100,
+    help="grab when the object's lower edge is at or below this row (of 240). 100 since the "
+    "camera was re-taped on 2026-12-05 about 15:00: standing, the shut claw now covers the "
+    "picture below row 110, so an object in reach ends there. Before the re-tape the claw tips "
+    "sat at the bottom edge and this was 236 (205, the first value, closed a step short)",
+)
+ap.add_argument(
+    "--rotate",
+    type=int,
+    choices=[0, 180],
+    default=0,
+    help="turn the camera picture by this much. 0 since the re-tape of 2026-12-05 about 15:00 "
+    "(the picture is upright as it comes); 180 before it. Check the live view: the claw "
+    "must be at the bottom",
+)
+ap.add_argument(
+    "--claw-x",
+    type=int,
+    default=130,
+    help="picture column (of 320) where the shut claw's tip is: the object is centred on it. "
+    "130 since the re-tape (standing photo, 15:13); 200 before it. Re-measure after re-taping",
 )
 ap.add_argument(
     "--grab-width",
@@ -458,13 +476,13 @@ def wrap_deg(d):
 
 
 TARGET = "#b4c06a"  # the yellow-green cylinder, hue ~68
-# Measured with the arm at 0 (low) and the image turned 180: the claw tips sit at the bottom.
-CLAW_X, X_TOL = 200, 30  # image column the object should be centred on to land in the claw
-GRAB_Y = args.grab_y  # was 205: object's lower edge at or below this row = within reach
+# Measured standing with the arm at 0 (low); they depend on how the camera is taped to the arm.
+CLAW_X, X_TOL = args.claw_x, 30  # image column the object should be centred on
+GRAB_Y = args.grab_y  # object's lower edge at or below this row = within reach
 CLAW_OPEN, CLAW_SHUT = 60, -5  # shortcut: claw sign checked by camera only, not by grip force
 MAX_MOVES = 40  # shortcut: hard cap instead of edge detection; the dog is on a table
 
-a = build_parser().parse_args(["--watch", "--rotate", "180", "--target-color", TARGET])
+a = build_parser().parse_args(["--watch", "--rotate", str(args.rotate), "--target-color", TARGET])
 view.PAGE = b"""<!doctype html><meta charset=utf-8><title>arm fetch</title>
 <body style="margin:0;background:#111;color:#ddd;font:15px system-ui;text-align:center">
 <p><b style="color:#7fbf3f">Box</b>: the target. <b style="color:#4af">Blue box</b>: where it
