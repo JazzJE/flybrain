@@ -25,6 +25,7 @@ uv run dog-follow --mock --benchmark 90             # every brain on the simulat
 uv run dog-follow --watch --open                    # real camera, no robot: check what it sees
 uv run dog-follow --watch --open --target-color '#b6bf00' --avoid-color '#cf8659'
 uv run flybrain-bittle ble-run -- uv run dog-follow --ble Bittle05 --i-have-space --open
+uv run dog-follow --port COMx --i-have-space --pickup --open  # one-time claw pickup on an Arm model
 ```
 
 The default target color is green (`#b6bf00`); the default avoid color is orange (`#cf8659`).
@@ -36,6 +37,12 @@ height exceeds 70% of the image height (`--stop-height`, default `0.70`). This i
 not object recognition:
 other objects with those colors can also trigger it. Custom hex colors are also drawn by the
 simulator, so the same settings can be explored with `--mock`.
+
+With `--pickup` on a Bittle X+Arm, the follower waits until the green target reaches the usual
+70%-height stop threshold and is within 10 degrees of the image centre. It opens the claw, waits
+1 second, walks forward for `--pickup-step-s` (0.4 seconds by default), sends the stand skill,
+then closes the claw. This runs once per launch. The robot's firmware must identify as
+`Bittle X+Arm`, and real movement still requires `--i-have-space`.
 
 The live view (http://127.0.0.1:8770/, `--http-port`) shows the camera image enlarged, with the
 selected target in **green**, the orange avoid cue in **orange**, and a white line straight ahead.

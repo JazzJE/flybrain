@@ -66,6 +66,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--open", action="store_true", help="open the live view in a browser")
     p.add_argument("--no-open", action="store_true", help="never open a browser")
     p.add_argument("--i-have-space", action="store_true", help="let the real robot walk")
+    p.add_argument(
+        "--pickup",
+        action="store_true",
+        help="once a centered green target reaches the stop-height threshold, open the claw, "
+        "step forward, then close it (Bittle X+Arm only)",
+    )
+    p.add_argument(
+        "--pickup-step-s",
+        type=float,
+        default=0.4,
+        help="seconds to step forward during the one-time pickup move",
+    )
+    p.add_argument(
+        "--pickup-center-deg",
+        type=float,
+        default=10.0,
+        help="target must be within this many degrees of centre before pickup",
+    )
     p.add_argument("--duration", type=float, default=0, help="stop after S seconds (0: never)")
     p.add_argument(
         "--stop-height", type=float, default=0.70,
@@ -190,6 +208,31 @@ def fail(code: int, message: str) -> int:
     print(f"{NAME}: {message}", file=sys.stderr)
     status.failed(message)
     return code
+
+
+def pickup_once(bot, legs: Legs, stop: threading.Event, step_s: float) -> bool:
+    """Open the arm claw, take one short forward step, stop, and close the claw."""
+    from flybrain_edge.bittle.protocol import JOINT_CLAW
+
+    claw_open, claw_closed = 60, -5  # Bittle X+Arm calibration used by arm-fetch
+    print("pickup: opening claw", flush=True)
+    bot.set_joint(JOINT_CLAW, claw_open)
+    if stop.wait(1.0):  # let the claw reach its open position before walking
+        return False
+
+    print(f"pickup: stepping forward for {step_s:.2f}s", flush=True)
+    legs.want("wkF", time.monotonic(), force=True)
+    interrupted = stop.wait(step_s)
+    legs.want("up", time.monotonic(), force=True)
+    stopped = bot.flush_commands(timeout=8.0)  # wait for the stop skill before closing
+    if interrupted or not stopped:
+        if not stopped:
+            print("pickup: stop was not acknowledged; leaving the claw open", flush=True)
+        return False
+
+    bot.set_joint(JOINT_CLAW, claw_closed)
+    print("pickup: claw closed", flush=True)
+    return True
 
 
 class Follower:
@@ -354,6 +397,10 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
 
     real_robot = a.port is not None or a.ble is not None
     walking = a.mock or (real_robot and a.i_have_space)
+    if a.pickup and not a.mock and (not real_robot or not a.i_have_space or a.watch):
+        return fail(2, "--pickup requires a walking robot; add --port/--ble and --i-have-space")
+    if a.pickup and (a.pickup_step_s <= 0 or a.pickup_center_deg < 0):
+        return fail(2, "--pickup-step-s must be positive and --pickup-center-deg non-negative")
     if real_robot and not a.i_have_space:
         print(f"{NAME}: observe only: add --i-have-space to let the robot walk", flush=True)
 
@@ -413,6 +460,9 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
             bot.connect(boot_timeout=0.5 if a.mock else 12.0)
         except (TransportError, BittleError, OSError) as e:
             return fail(4, f"cannot connect to the robot: {e}")
+        if a.pickup and not a.mock and "Arm" not in (bot.model or ""):
+            bot.close()
+            return fail(2, f"--pickup requires Bittle X+Arm firmware; robot reports {bot.model!r}")
         print("connected; standing up (kup) ...", flush=True)
         stood = bot.skill("up", timeout=5.0)
         print("stood up" if stood else "WARNING: no answer to kup (stand)", flush=True)
@@ -424,6 +474,7 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
     legs = Legs(bot if walking else None, a.min_gait_s, a.turn_sign, on_send=on_send)
     legs_holder.append(legs)
     follower = Follower(a, legs)
+    pickup_attempted = False
 
     # ---- the live view (also Flydeck's dashboard)
     from .view import Preview
@@ -471,6 +522,20 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                         (a.debug_dir / f"{now - t0:07.2f}_raw.jpg").write_bytes(jpeg)
                 sight, avoid = find_colors(jpeg, a, dbg, view)
             gait = follower.step(sight, avoid, now, dt)
+            centered = (
+                follower.sight is not None
+                and abs(follower.sight.bearing_deg) <= a.pickup_center_deg
+            )
+            if (
+                a.pickup
+                and not pickup_attempted
+                and bot is not None
+                and follower.stopping
+                and not follower.avoiding
+                and centered
+            ):
+                pickup_attempted = True
+                pickup_once(bot, legs, stop, a.pickup_step_s)
             lines = follower.describe(gait, walking)
             print(f"{now - t0:6.1f}s  " + "   ".join(lines), flush=True)
             if fresh and "overlay" in view:
