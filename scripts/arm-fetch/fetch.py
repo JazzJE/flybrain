@@ -79,7 +79,7 @@ ap.add_argument(
     "--grab",
     choices=["pick", "claw"],
     default="pick",
-    help="pick: Petoi's own pickF skill lowers the arm, closes and lifts. claw: the first "
+    help="pick: Petoi's own pick skill lowers the arm, closes and lifts. claw: the first "
     "version (open, step in, close, lift), which closed the claw above the object on "
     "2026-12-05 because the arm is never lowered",
 )
@@ -265,12 +265,12 @@ def main():
             wide = box[2] - box[0]
             if bottom >= GRAB_Y and wide >= args.grab_width and abs(err) <= X_TOL:
                 if args.grab == "pick":
-                    say("grabbing", f"Petoi pickF (object {wide}px wide, bottom {bottom})")
+                    say("grabbing", f"Petoi pick (object {wide}px wide, bottom {bottom})")
                     cmd(f"i 0 {pan}")
-                    bot.send(b"kpickF\n", echo="k", timeout=15)
+                    bot.send(b"kpick\n", echo="k", timeout=15)  # pickF walks off; pick stays in place
                     time.sleep(7)
                     run["end"] = "grab sequence done"
-                    say("done", "pickF finished - is the cylinder in the claw?")
+                    say("done", "pick finished - is the cylinder in the claw?")
                     time.sleep(4)
                     break
                 say("grabbing", f"open claw (object {wide}px wide, bottom {bottom})")
