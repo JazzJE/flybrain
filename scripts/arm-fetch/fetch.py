@@ -60,6 +60,29 @@ ap.add_argument(
 ap.add_argument(
     "--record", metavar="DIR", help="save every raw camera frame and every live-view frame there"
 )
+ap.add_argument(
+    "--grab-y",
+    type=int,
+    default=236,
+    help="grab when the object's lower edge is at or below this row (of 240). 205, the first "
+    "value, closed the claw about a step short on 2026-12-05 (recorded frames)",
+)
+ap.add_argument(
+    "--grab-width",
+    type=int,
+    default=55,
+    help="and when the object is at least this many columns wide (of 320): about the width of "
+    "the 2026-12-05 cylinder one short step past the old grab point",
+)
+ap.add_argument("--step-in", type=float, default=0.35, help="seconds walked after the claw opens")
+ap.add_argument(
+    "--grab",
+    choices=["pick", "claw"],
+    default="pick",
+    help="pick: Petoi's own pickF skill lowers the arm, closes and lifts. claw: the first "
+    "version (open, step in, close, lift), which closed the claw above the object on "
+    "2026-12-05 because the arm is never lowered",
+)
 ap.add_argument("--sim", action="store_true", help="aim at simulated targets, no robot, and exit")
 args = ap.parse_args()
 DOG, CAM = args.dog, args.cam
@@ -116,7 +139,7 @@ def simulate(n=200, max_steps=12):
 TARGET = "#b4c06a"  # the yellow-green cylinder, hue ~68
 # Measured with the arm at 0 (low) and the image turned 180: the claw tips sit at the bottom.
 CLAW_X, X_TOL = 200, 30  # image column the object should be centred on to land in the claw
-GRAB_Y = 205  # object's lower edge at or below this row = within reach
+GRAB_Y = args.grab_y  # was 205: object's lower edge at or below this row = within reach
 CLAW_OPEN, CLAW_SHUT = 60, -5  # shortcut: claw sign checked by camera only, not by grip force
 MAX_MOVES = 40  # shortcut: hard cap instead of edge detection; the dog is on a table
 
@@ -239,12 +262,33 @@ def main():
             lost = 0
             cx, bottom = (box[0] + box[2]) / 2, box[3]
             err = cx - CLAW_X  # + = target is to the right of the claw
-            if bottom >= GRAB_Y and abs(err) <= X_TOL:
-                say("grabbing", "open claw")
+            wide = box[2] - box[0]
+            if bottom >= GRAB_Y and wide >= args.grab_width and abs(err) <= X_TOL:
+                if args.grab == "pick":
+                    say("grabbing", f"Petoi pickF (object {wide}px wide, bottom {bottom})")
+                    cmd(f"i 0 {pan}")
+                    bot.send(b"kpickF\n", echo="k", timeout=15)
+                    time.sleep(7)
+                    run["end"] = "grab sequence done"
+                    say("done", "pickF finished - is the cylinder in the claw?")
+                    time.sleep(4)
+                    break
+                say("grabbing", f"open claw (object {wide}px wide, bottom {bottom})")
                 cmd(f"i 2 {CLAW_OPEN}")
                 time.sleep(1.0)
                 say("grabbing", "small step in")
-                burst("kwkF", 0.35)
+                burst("kwkF", args.step_in)
+                for _ in range(3):  # the step in shifts the dog: line the claw up again
+                    box = state["box"]
+                    if box is None:
+                        break
+                    err = (box[0] + box[2]) / 2 - CLAW_X
+                    if abs(err) <= X_TOL:
+                        break
+                    pan = aim["pan"] = aim_step(brain, pan, err)
+                    say("grabbing", f"re-aim to {pan} deg: target {err:+.0f}px off")
+                    cmd(f"i 0 {pan}")
+                    time.sleep(0.8)
                 say("grabbing", "close claw")
                 cmd(f"i 2 {CLAW_SHUT}")
                 time.sleep(1.2)
@@ -272,8 +316,12 @@ def main():
                     time.sleep(0.8)
                 continue
             else:
-                say("walking", f"forward: target {GRAB_Y - bottom:.0f}px short")
-                burst("kwkF", 0.4 if GRAB_Y - bottom < 40 else 0.8)
+                near = GRAB_Y - bottom < 40
+                say(
+                    "walking",
+                    f"forward: bottom {bottom}/{GRAB_Y}, width {wide}/{args.grab_width}px",
+                )
+                burst("kwkF", 0.3 if near else 0.8)
     finally:
         stop.set()
         run.update(moves=state["moves"], seconds=round(time.monotonic() - t0, 1))
