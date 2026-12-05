@@ -53,6 +53,17 @@ button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     </dl>
     <div class="warn" id="low"></div>
     <button id="wag">Wag again</button>
+    <button data-c='{"action":"claw","deg":0}'>Claw open</button>
+    <button data-c='{"action":"claw","deg":60}'>Claw close 60</button>
+    <button data-c='{"action":"claw","deg":80}'>Close 80</button>
+    <button data-c='{"action":"claw","deg":100}'>Close 100</button>
+    <button data-c='{"action":"arm","deg":20}'>Arm down</button>
+    <button data-c='{"action":"arm","deg":90}'>Arm up</button>
+    <button data-c='{"action":"skill","name":"hunt"}'>Hunt</button>
+    <button data-c='{"action":"skill","name":"pickF"}'>Pick up</button>
+    <button data-c='{"action":"skill","name":"putF"}'>Put down</button>
+    <button data-c='{"action":"skill","name":"showOff"}'>Show off</button>
+    <button data-c='{"action":"skill","name":"up"}'>Stand</button>
   </div>
   </div>
 </main>
@@ -69,6 +80,7 @@ new EventSource("/api/stream").onmessage = (e) => {
   $("wags").textContent = f.wags;
   $("low").textContent = f.low_power ? "Robot says: " + f.low_power : "";
 };
+document.querySelectorAll("button[data-c]").forEach(b => b.onclick = () => fetch("/api/command", { method: "POST", body: b.dataset.c }));
 $("wag").onclick = () => fetch("/api/command", { method: "POST", body: '{"action":"wag"}' });
 </script>
 </body>

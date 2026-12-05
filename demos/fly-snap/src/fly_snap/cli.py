@@ -44,9 +44,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--open", action="store_true", help="open the dashboard in a browser")
     ap.add_argument("--no-open", action="store_true", help="never open a browser")
     ap.add_argument("--wags", type=int, default=3, help="head wags (1-10)")
+    ap.add_argument("--remote", action="store_true", help="buttons on the dashboard drive the claw and the arm skills; nothing moves by itself")
     ap.add_argument("--claw-test", action="store_true", help="open and close the claw instead of wagging (legs do not walk)")
-    ap.add_argument("--claw-open", type=int, default=60, help="claw open angle, deg (UNVERIFIED)")
-    ap.add_argument("--claw-closed", type=int, default=0, help="claw closed angle, deg (UNVERIFIED)")
+    ap.add_argument("--claw-open", type=int, default=0, help="claw open angle, deg (0 = open on our dog)")
+    ap.add_argument("--claw-closed", type=int, default=60, help="claw closed angle, deg (tune: the zero point was shifted)")
     ap.add_argument("--walk", action="store_true", help="walk forward for about a second")
     ap.add_argument("--i-have-space", action="store_true", help="allow --walk (the legs move)")
     ap.add_argument("--duration", type=float, default=None, help="stop after N seconds")
@@ -93,7 +94,19 @@ def main(argv: list[str] | None = None) -> int:
     hub = FrameHub()
     wag_again = threading.Event()
 
+    actions: list[dict] = []
+    SKILLS = {"hunt", "pickF", "putF", "showOff", "clap", "up", "sit"}
+
     def on_command(cmd: dict) -> dict:  # buttons on the dashboard POST here
+        if cmd.get("action") == "claw" and isinstance(cmd.get("deg"), (int, float)):
+            actions.append({"claw": max(0, min(110, int(cmd["deg"])))})
+            return {"ok": True}
+        if cmd.get("action") == "arm" and isinstance(cmd.get("deg"), (int, float)):
+            actions.append({"arm": max(0, min(120, int(cmd["deg"])))})
+            return {"ok": True}
+        if cmd.get("action") == "skill" and cmd.get("name") in SKILLS:
+            actions.append({"skill": cmd["name"]})
+            return {"ok": True}
         if cmd.get("action") == "wag":
             wag_again.set()
             return {"ok": True}
@@ -137,8 +150,23 @@ def main(argv: list[str] | None = None) -> int:
         bot.stand()
         bot.poll_imu(10.0)
         status.state("running")
-        wag_again.set()
+        if not a.remote:
+            wag_again.set()
+        else:
+            publish(phase="remote: press a button")
         while not stop.is_set():
+            while actions:
+                act = actions.pop(0)
+                if "claw" in act:
+                    bot.set_joint(P.JOINT_CLAW, act["claw"])
+                    publish(phase=f"claw {act['claw']} deg")
+                elif "arm" in act:
+                    bot.set_joint(P.JOINT_ARM, act["arm"])
+                    publish(phase=f"arm {act['arm']} deg")
+                else:
+                    publish(phase=f"skill {act['skill']}")
+                    bot.skill(act["skill"], timeout=12.0)
+                    publish(phase=f"done: {act['skill']}")
             if a.duration is not None and time.monotonic() - t0 >= a.duration:
                 break
             if wag_again.is_set():
