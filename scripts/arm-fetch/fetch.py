@@ -26,6 +26,7 @@ rules and baselines (no synapses) do not learn.
 import argparse
 import json
 import math
+import os
 import random
 import signal
 import threading
@@ -100,24 +101,9 @@ ap.add_argument(
 ap.add_argument(
     "--grab-width",
     type=int,
-    default=55,
+    default=50,
     help="and when the object is at least this many columns wide (of 320): about the width of "
     "the 2026-12-05 cylinder one short step past the old grab point",
-)
-ap.add_argument(
-    "--step-in",
-    type=float,
-    default=0.4,
-    help="seconds walked forward just before the grab: the trigger point (object at the lower "
-    "edge of the picture) is 3 to 5 cm short of where the claw closes (video of 14:28, 2026-12-05)",
-)
-ap.add_argument(
-    "--grab",
-    choices=["pick", "claw"],
-    default="pick",
-    help="pick: Petoi's own pick skill lowers the arm, closes and lifts. claw: the first "
-    "version (open, step in, close, lift), which closed the claw above the object on "
-    "2026-12-05 because the arm is never lowered",
 )
 ap.add_argument(
     "--rounds",
@@ -167,6 +153,14 @@ ap.add_argument(
     "as its landmark cue, as in fly-compass: the ring cannot dead-reckon on its own, see "
     "compass_benchmark.json) and the dog turns back to where the target was in that frame; "
     "gyro = the same with a plain integrator",
+)
+ap.add_argument(
+    "--gait",
+    default="kcrF",
+    help="forward gait for the approach and the grab: kcrF crawl (slow, steadier picture) or kwkF",
+)
+ap.add_argument(
+    "--walk-s", type=float, default=6.0, help="longest unbroken walk, s (3 was right for kwkF)"
 )
 ap.add_argument(
     "--turn-sign",
@@ -488,6 +482,9 @@ TARGET = "#b4c06a"  # the yellow-green cylinder, hue ~68
 # Measured standing with the arm at 0 (low); they depend on how the camera is taped to the arm.
 CLAW_X, X_TOL = args.claw_x, 30  # image column the object should be centred on
 GRAB_Y = args.grab_y  # object's lower edge at or below this row = within reach
+ARM_FWD = 60  # joint 1: 0 hangs down in front of the chest, 60 points forward
+FILL = 150  # target this wide (of 320) = between the open jaws (seen 113 then 270 px, 15:40)
+HELD_Y = 225  # after closing, arm down: held target reaches the picture bottom (seen 239)
 CLAW_OPEN, CLAW_SHUT = 60, -5  # shortcut: claw sign checked by camera only, not by grip force
 MAX_MOVES = 40  # shortcut: hard cap instead of edge detection; the dog is on a table
 
@@ -550,6 +547,13 @@ def dopamine(good):
 
 
 def viewer(reader, preview, loom):
+    try:
+        watch(reader, preview, loom)
+    finally:  # run of 15:30: the viewer died, the box froze, and the dog lunged blind 8 times
+        stop.set()
+
+
+def watch(reader, preview, loom):
     last = time.monotonic()
     while not stop.is_set():
         img, box = look(reader)
@@ -639,6 +643,8 @@ def main():
     )
     print("live view:", preview.url, flush=True)
     webbrowser.open(preview.url)
+    if args.record:
+        os.makedirs(args.record, exist_ok=True)
     threading.Thread(target=viewer, args=(cam.reader, preview, loom), daemon=True).start()
 
     bot = Bittle(open_transport(port=DOG), yaw_sign=args.yaw_sign)
@@ -706,12 +712,61 @@ def main():
         nap(2.5)  # camera exposure + stand
         fly["turning"] = False
         lost, last_side, pan = 0, "R", 0
-        strike = None  # the box at which the looming circuit fired during a walk
+
+        def fired():  # the looming circuit fired (or is above threshold) in the last 6 s
+            return loom is not None and time.monotonic() - fly["loom_t"] < 6.0
 
         def ready(box):
+            wide = box[2] - box[0]
             if loom is None:
-                return box[3] >= GRAB_Y and box[2] - box[0] >= args.grab_width
-            return time.monotonic() - fly["loom_t"] < 6.0  # the looming circuit fired
+                return box[3] >= GRAB_Y and wide >= args.grab_width
+            # shortcut: a close, still target never fires the looming circuit, so size alone
+            # also starts the grab; drop this if only the circuit may start it
+            return fired() or wide >= args.grab_width
+
+        def grab():
+            """One motion: keep walking with the arm forward and the claw open until the target
+            fills the picture between the jaws, then close. Measured 2026-12-05 15:40: the pose
+            holds during kwkF and the cylinder went from 37 to 270 px wide in 0.9 s; Petoi's
+            kpick swung to the side and closed short. True when the run is over."""
+            why = f"looming circuit [{args.strike}] fired" if fired() else "target close"
+            say("grabbing", f"{why}: walking in, claw open, until it fills the picture")
+            state["moves"] += 1
+            fly["turning"] = True  # the dog's own lunge is not a loom
+            cmd(args.gait)
+            nap(0.15)
+            cmd(f"i 1 {ARM_FWD} 2 {CLAW_OPEN}")
+            t = time.monotonic()
+            # shortcut: --walk-s cap instead of edge detection; the dog is on a table
+            while not stop.is_set() and time.monotonic() - t < args.walk_s:
+                b = state["box"]
+                if b is not None and b[2] - b[0] >= FILL:
+                    break
+                nap(0.05)
+            cmd(f"i 2 {CLAW_SHUT}")
+            nap(0.5)
+            cmd("kup")  # arm back down; kup also shuts the claw
+            cmd(f"i 2 {CLAW_SHUT}")
+            nap(1.5)
+            b = state["box"]
+            fly["turning"] = False
+            fly["loom_t"] = -1e9  # the next try needs a new loom
+            if b is None or b[3] < HELD_Y:  # held = green inside the jaws, at the picture bottom
+                say("missed", "the claw is empty: backing off to try again")
+                burst("kbk", 0.8)
+                return False
+            cmd(f"i 1 {ARM_FWD}")
+            run["end"] = "holding the target"
+            say("done", "the target is in the claw")
+            nap(4)
+            if next_round("holding the target"):
+                say("round over", "dropping it, backing off")
+                cmd(f"i 2 {CLAW_OPEN}")
+                nap(1.0)
+                cmd("kup")
+                burst("kbk", 1.2)
+                return False
+            return True
 
         rounds = {"n": 1, "t": time.monotonic()}
 
@@ -750,7 +805,7 @@ def main():
                 if next_round("gave up"):
                     continue
                 break
-            box, strike = strike or state["box"], None
+            box = state["box"]
             if box is None:
                 lost += 1
                 if lost > 8:
@@ -784,62 +839,10 @@ def main():
                 state["moves"] += 1
                 nap(1.5)
                 continue
-            walking = state["phase"] == "walking"  # fired mid-walk: grab from the walk, no re-aim
-            if ready(box) and (walking or abs(err) <= X_TOL):
-                if args.grab == "pick":
-                    say(
-                        "grabbing",
-                        f"Petoi pick [{args.strike}] (object {wide}px wide, bottom {bottom})",
-                    )
-                    cmd(f"i 0 {pan}")
-                    if (
-                        args.step_in > 0 and loom is None
-                    ):  # the pick closed 3 to 5 cm short (video of 14:28)
-                        say("grabbing", f"step in {args.step_in:.2f}s")
-                        burst("kwkF", args.step_in)
-                    cmd("kpick", timeout=15)  # pickF walks off; pick stays in place
-                    nap(7)
-                    run["end"] = "grab sequence done"
-                    fly["loom_t"] = -1e9  # the next round needs a new loom
-                    say("done", "pick finished - is the cylinder in the claw?")
-                    nap(4)
-                    if next_round("grab sequence done"):
-                        say("round over", "putting it down, backing off")
-                        cmd("kput", timeout=15)
-                        nap(6)
-                        cmd("kup")
-                        burst("kbk", 1.2)
-                        pan = aim["pan"] = 0
-                        cmd("i 0 0")
-                        continue
+            if ready(box) and abs(err) <= X_TOL:
+                if grab():
                     break
-                say("grabbing", f"open claw (object {wide}px wide, bottom {bottom})")
-                cmd(f"i 2 {CLAW_OPEN}")
-                nap(1.0)
-                say("grabbing", "small step in")
-                burst("kwkF", args.step_in)
-                for _ in range(3):  # the step in shifts the dog: line the claw up again
-                    box = state["box"]
-                    if box is None:
-                        break
-                    err = (box[0] + box[2]) / 2 - CLAW_X
-                    if abs(err) <= X_TOL:
-                        break
-                    pan = aim["pan"] = aim_step(brain, pan, err)
-                    say("grabbing", f"re-aim to {pan} deg: target {err:+.0f}px off")
-                    cmd(f"i 0 {pan}")
-                    nap(0.8)
-                say("grabbing", "close claw")
-                cmd(f"i 2 {CLAW_SHUT}")
-                nap(1.2)
-                say("grabbing", "lift")
-                cmd("i 1 60")
-                nap(1.5)
-                run["end"] = "grab sequence done"
-                fly["loom_t"] = -1e9  # the next round needs a new loom
-                say("done", "lifted - is the cylinder in the claw?")
-                nap(4)
-                break
+                continue
             if abs(err) > X_TOL and args.aim == "body":
                 last_side = "L" if err * args.turn_sign < 0 else "R"
                 want = args.turn_sign * turn_step(brain, err)  # + = kvtL
@@ -878,26 +881,27 @@ def main():
                     + ("" if loom is None else f", loom {fly['loom_drive']:.2f}"),
                 )
                 if loom is None:
-                    burst("kwkF", 0.3 if near else 0.8)
+                    burst(args.gait, 0.3 if near else 0.8)
                     continue
                 # One walk, no stop-and-look steps: the box grows steadily, which is what the
-                # looming circuit detects, and its firing goes straight into the pick.
+                # looming circuit detects, and its firing goes straight into the grab.
                 state["moves"] += 1
-                cmd("kwkF")
-                t = time.monotonic()
-                # shortcut: 3 s cap per walk instead of edge detection; the dog is on a table
-                while not stop.is_set() and time.monotonic() - t < 3.0:
+                cmd(args.gait)
+                t, done = time.monotonic(), None
+                # shortcut: --walk-s cap per walk instead of edge detection; the dog is on a table
+                while not stop.is_set() and time.monotonic() - t < args.walk_s:
                     b = state["box"]
                     if b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > X_TOL:
                         break
                     if ready(b):
-                        strike = b
+                        done = grab()
                         break
                     nap(0.05)
-                if strike is None:
+                if done:
+                    break
+                if done is None:
                     cmd("kup")
                     nap(0.9)
-                    state["phase"] = "stopped walking"
     finally:
         stop.set()
         if not run.pop("logged", False):
