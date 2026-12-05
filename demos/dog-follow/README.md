@@ -44,6 +44,9 @@ With `--pickup` on a Bittle X+Arm, the follower waits until the green target rea
 then closes the claw. This runs once per launch. The robot's firmware must identify as
 `Bittle X+Arm`, and real movement still requires `--i-have-space`.
 
+If the robot does not answer the OpenCat identification query at startup, dog-follow exits before
+sending gait commands. Confirm the robot's COM port and power, and close any other serial app.
+
 The live view (http://127.0.0.1:8770/, `--http-port`) shows the camera image enlarged, with the
 selected target in **green**, the orange avoid cue in **orange**, and a white line straight ahead.
 The text overlay shows the target bearing and width or the avoidance turn, plus the gait. In

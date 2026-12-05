@@ -460,6 +460,13 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
             bot.connect(boot_timeout=0.5 if a.mock else 12.0)
         except (TransportError, BittleError, OSError) as e:
             return fail(4, f"cannot connect to the robot: {e}")
+        if not a.mock and not bot.model:
+            bot.close()
+            return fail(
+                4,
+                "robot did not identify itself as OpenCat; no gait commands sent. "
+                "Check the robot COM port, battery power, and whether another app has the port open",
+            )
         if a.pickup and not a.mock and "Arm" not in (bot.model or ""):
             bot.close()
             return fail(2, f"--pickup requires Bittle X+Arm firmware; robot reports {bot.model!r}")
