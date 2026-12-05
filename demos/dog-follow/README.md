@@ -30,10 +30,10 @@ uv run flybrain-bittle ble-run -- uv run dog-follow --ble Bittle05 --i-have-spac
 The default target color is green (`#b6bf00`); the default avoid color is orange (`#cf8659`).
 Color matching uses a hue window (`--color-hue-tolerance`, default 14 degrees) and minimum
 saturation/value thresholds. The live view highlights the selected green patch in green and
-the orange avoid region in orange. Seeing orange overrides target tracking and makes the dog turn
-away. If the largest orange patch's bounding-box height exceeds 70% of the image height, the dog
-stops in place instead (`--stop-height`, default `0.70`). Below that threshold it turns away until
-orange has been absent for `--lost-s` seconds. This is color matching, not object recognition:
+the orange avoid region in orange. Seeing orange makes the dog turn away until orange has been
+absent for `--lost-s` seconds. The dog stops in front of the green target when its bounding-box
+height exceeds 70% of the image height (`--stop-height`, default `0.70`). This is color matching,
+not object recognition:
 other objects with those colors can also trigger it. Custom hex colors are also drawn by the
 simulator, so the same settings can be explored with `--mock`.
 
@@ -65,7 +65,7 @@ dog stop         # Ctrl-C to the program: the robot rests
    upright (`--rotate`, 90 on our robot: the camera sits sideways in the mouth). Separate hue
    masks find the configured green target and orange avoid cue; nearby patches are joined. The
    largest patch of each color gives its **direction** (+ = left), width and height as fractions
-   of the image. The robot stands when the orange patch is taller than 70% of the image.
+   of the image. The robot stands when the green target is taller than 70% of the image.
 2. **Smooth.** Walking sways the camera with every step, so direction and width are averaged
    over about 0.6 s (`--smooth-s`).
 3. **Steer.** The direction goes into the pursuit circuit (`--brain`, default the
