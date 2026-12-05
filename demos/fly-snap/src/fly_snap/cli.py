@@ -23,7 +23,7 @@ from flybrain_edge.bittle import protocol as P
 from flybrain_edge.bittle.robot import BittleError
 
 # Claw (joint 2) on our Bittle X+Arm, calibration offset 0: 60 = open, 0 = shut (direction as in
-# scripts/arm-fetch, checked there by camera). Past 60 the gear skips (clicking): on 2026-12-05 a shifted zero plus an
+# scripts/arm-fetch, checked there by camera). Past 60 the claw hits its stop (snapping, clicking; no gear damage): on 2026-12-05 a shifted zero plus an
 # 80 deg command drove it into its stop. Never send more than this.
 CLAW_MAX_DEG = 60
 
