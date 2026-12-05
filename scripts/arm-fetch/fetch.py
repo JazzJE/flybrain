@@ -13,6 +13,8 @@ Fly circuits (FlyWire connectome packs), each with --seed'd shuffled / random wi
   --strike  looming circuit (LC4, LPLC2 -> giant fibre) decides when to grab
   --search  compass ring (central complex) holds the dog's heading (IMU yaw as its cue) and
             the target's direction in that frame, so a lost target is searched for that way
+STOP on the live page (or s / space / Esc; Ctrl-C in the terminal does the same): no further
+command is sent, the dog stands, straightens the head, lowers the arm, shuts the claw and rests.
 Dopamine buttons on the live page (or keys r / p): reward raises the target's valence and the
 pursuit circuit's arousal; punish makes the target aversive: the dog turns away and does not
 grab it. The valence per target colour is kept in scripts/arm-fetch/valence.json.
@@ -340,9 +342,11 @@ must be to grab it. Top lines: what the dog is doing now.</p>
 background:#2a6;color:#fff;border:0;border-radius:6px">Good: dopamine (r)</button>
 <button onclick="fetch('/punish',{method:'POST'})" style="font:18px system-ui;padding:8px 18px;
 background:#b33;color:#fff;border:0;border-radius:6px">Bad: avoid it (p)</button></p>
+<p><button onclick="fetch('/stop',{method:'POST'})" style="font:bold 22px system-ui;padding:12px 60px;
+background:#e00;color:#fff;border:0;border-radius:6px">STOP (s, space or Esc)</button></p>
 <img src="/stream" style="width:min(96vw,900px)">
-<script>onkeydown=e=>{if(e.key=='r'||e.key=='p')fetch(e.key=='r'?'/reward':'/punish',{method:'POST'})}
-</script></body>"""
+<script>onkeydown=e=>{const k={r:'reward',p:'punish',s:'stop',' ':'stop',Escape:'stop'}[e.key];
+if(k){e.preventDefault();fetch('/'+k,{method:'POST'})}}</script></body>"""
 
 state = {"phase": "starting", "doing": "", "moves": 0, "seen": None, "box": None, "loom": None}
 memory = load_valence()
@@ -465,7 +469,12 @@ def main():
     cam = Camera(CAM, FrameReader(), CMD_SAMPLE)
     cam.start()
     preview = view.Preview(
-        8771, actions={"reward": lambda: dopamine(True), "punish": lambda: dopamine(False)}
+        8771,
+        actions={
+            "reward": lambda: dopamine(True),
+            "punish": lambda: dopamine(False),
+            "stop": lambda: (fly.update(stopped=True), stop.set()),
+        },
     )
     print("live view:", preview.url, flush=True)
     webbrowser.open(preview.url)
@@ -474,8 +483,12 @@ def main():
     bot = Bittle(open_transport(port=DOG), yaw_sign=args.yaw_sign)
     bot.connect(boot_timeout=12.0)
 
-    def cmd(text):
-        bot.send(text.encode() + b"\n", echo=text[0], timeout=4)
+    def cmd(text, timeout=4, force=False):
+        if stop.is_set() and not force:  # Stop pressed: nothing more goes out except the reset
+            return
+        bot.send(text.encode() + b"\n", echo=text[0], timeout=timeout)
+
+    nap = stop.wait  # a sleep that ends at once when Stop is pressed
 
     # The voice module is on after every boot and starts skills by itself in a noisy room.
     # XAd is what the firmware itself sends to silence it during calibration.
@@ -514,23 +527,24 @@ def main():
     def burst(gait, secs):
         state["moves"] += 1
         cmd(gait)
-        time.sleep(secs)
+        nap(secs)
         cmd("kup")
         cmd(f"i 0 {aim['pan']}")
-        time.sleep(0.9)  # let the camera settle before the next look
+        nap(0.9)  # let the camera settle before the next look
 
     try:
         say("standing up", "arm low, claw shut")
         cmd("kup")
         cmd("i 1 0")
         cmd(f"i 2 {CLAW_SHUT}")
-        time.sleep(2.5)  # camera exposure + stand
+        nap(2.5)  # camera exposure + stand
         lost, last_side, pan = 0, "R", 0
         rounds = {"n": 1, "t": time.monotonic()}
 
         def next_round(end):
             """Log this round; True if another one starts."""
             now = time.monotonic()
+            end = "stopped" if fly.get("stopped") else end  # Stop cut this round short
             with open(RUNS, "a") as f:
                 f.write(
                     json.dumps(
@@ -588,7 +602,7 @@ def main():
                         say("searching", f"turning {last_side} to look")
                     burst(f"kvt{side}", secs)
                     lost = 0
-                time.sleep(0.2)
+                nap(0.2)
                 continue
             lost = 0
             cx, bottom = (box[0] + box[2]) / 2, box[3]
@@ -619,18 +633,16 @@ def main():
                     if args.step_in > 0:  # the pick closed 3 to 5 cm short (video of 14:28)
                         say("grabbing", f"step in {args.step_in:.2f}s")
                         burst("kwkF", args.step_in)
-                    bot.send(
-                        b"kpick\n", echo="k", timeout=15
-                    )  # pickF walks off; pick stays in place
-                    time.sleep(7)
+                    cmd("kpick", timeout=15)  # pickF walks off; pick stays in place
+                    nap(7)
                     run["end"] = "grab sequence done"
                     fly["loom_t"] = -1e9  # the next round needs a new loom
                     say("done", "pick finished - is the cylinder in the claw?")
-                    time.sleep(4)
+                    nap(4)
                     if next_round("grab sequence done"):
                         say("round over", "putting it down, backing off")
-                        bot.send(b"kput\n", echo="k", timeout=15)
-                        time.sleep(6)
+                        cmd("kput", timeout=15)
+                        nap(6)
                         cmd("kup")
                         burst("kbk", 1.2)
                         pan = aim["pan"] = 0
@@ -639,7 +651,7 @@ def main():
                     break
                 say("grabbing", f"open claw (object {wide}px wide, bottom {bottom})")
                 cmd(f"i 2 {CLAW_OPEN}")
-                time.sleep(1.0)
+                nap(1.0)
                 say("grabbing", "small step in")
                 burst("kwkF", args.step_in)
                 for _ in range(3):  # the step in shifts the dog: line the claw up again
@@ -652,17 +664,17 @@ def main():
                     pan = aim["pan"] = aim_step(brain, pan, err, arousal())
                     say("grabbing", f"re-aim to {pan} deg: target {err:+.0f}px off")
                     cmd(f"i 0 {pan}")
-                    time.sleep(0.8)
+                    nap(0.8)
                 say("grabbing", "close claw")
                 cmd(f"i 2 {CLAW_SHUT}")
-                time.sleep(1.2)
+                nap(1.2)
                 say("grabbing", "lift")
                 cmd("i 1 60")
-                time.sleep(1.5)
+                nap(1.5)
                 run["end"] = "grab sequence done"
                 fly["loom_t"] = -1e9  # the next round needs a new loom
                 say("done", "lifted - is the cylinder in the claw?")
-                time.sleep(4)
+                nap(4)
                 break
             if abs(err) > X_TOL and args.aim == "body":
                 last_side = "L" if err < 0 else "R"
@@ -692,7 +704,7 @@ def main():
                     run["aim_errors_px"].append(round(err))
                     say(f"aiming head [{args.brain}]", f"to {pan} deg: target {err:+.0f}px off")
                     cmd(f"i 0 {pan}")
-                    time.sleep(0.8)
+                    nap(0.8)
                 continue
             else:
                 near = GRAB_Y - bottom < 40
@@ -713,8 +725,9 @@ def main():
             )
             with open(RUNS, "a") as f:
                 f.write(json.dumps(run) + "\n")
-        say("resting", "")
-        cmd("i 1 0")
+        say("resting", "stopped by the Stop button" if fly.get("stopped") else "")
+        cmd("kup", force=True)  # ends a gait or a pick that is still playing
+        cmd(f"i 0 0 1 0 2 {CLAW_SHUT}", force=True)  # head straight, arm low, claw shut
         time.sleep(0.5)
         bot.close(rest=True)
         cam.stop()
