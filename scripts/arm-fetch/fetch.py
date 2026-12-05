@@ -896,6 +896,12 @@ def main():
                 nap(1.5)
                 continue
             if ready(box) and abs(err) <= X_TOL:
+                # Second look: the 15:52 run read "on line" straight after a turn, started the
+                # grab 55 px off, and the cylinder slid past the left jaw.
+                nap(0.3)
+                b = state["box"]
+                if b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > X_TOL:
+                    continue
                 if grab():
                     break
                 continue
