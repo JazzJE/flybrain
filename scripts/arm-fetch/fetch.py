@@ -256,7 +256,7 @@ def main():
                 time.sleep(4)
                 break
             if abs(err) > X_TOL:
-                last_side = "R" if err > 0 else "L"
+                last_side = "R" if err * -args.pan_sign > 0 else "L"  # same correction as the head
                 if abs(pan) >= 35:  # head turned far: turn the body that way, head back to centre
                     left = pan * args.pan_sign > 0  # which way the camera is looking
                     say("turning body", f"{'left' if left else 'right'}, head was at {pan} deg")
