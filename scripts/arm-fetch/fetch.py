@@ -101,9 +101,9 @@ ap.add_argument(
 ap.add_argument(
     "--turn-dps",
     type=float,
-    default=45.0,
-    help="ASSUMED turn speed of the kvt gait, deg/s (not measured): sets how long a turn burst "
-    "lasts for the turn the brain asks for; raise it if the dog overshoots",
+    default=130.0,
+    help="turn speed of the kvt gait after its 0.15 s dead time, deg/s. From one burst on "
+    "2026-12-05 (0.30 s moved the target 106 px, about 20 deg); raise it if the dog overshoots",
 )
 ap.add_argument("--sim", action="store_true", help="aim at simulated targets, no robot, and exit")
 args = ap.parse_args()
@@ -379,7 +379,9 @@ def main():
             if abs(err) > X_TOL and args.aim == "body":
                 last_side = "L" if err < 0 else "R"
                 want = turn_step(brain, err)  # + = left
-                secs = max(0.15, min(0.6, abs(want) / args.turn_dps))
+                # Run of 14:30 on 2026-12-05: sixteen 0.15 s bursts did not turn the dog at all,
+                # one 0.30 s burst moved the target 106 px (about 20 deg). So: dead time + rate.
+                secs = max(0.24, min(0.5, 0.15 + abs(want) / args.turn_dps))
                 side = "L" if want > 0 else "R"
                 run["aim_errors_px"].append(round(err))
                 say(
