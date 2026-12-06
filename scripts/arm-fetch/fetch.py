@@ -24,6 +24,8 @@ rules and baselines (no synapses) do not learn.
 """
 
 import argparse
+import colorsys
+import io
 import json
 import math
 import os
@@ -34,12 +36,12 @@ import time
 import webbrowser
 
 import numpy as np
-from dog_follow import view
+from dog_follow import view, vision
 from dog_follow.camera import CMD_SAMPLE, Camera, FrameReader
 from dog_follow.cli import build_parser
 from dog_follow.vision import find_colors
 from flybrain_edge.bittle import Bittle, open_transport
-from PIL import ImageDraw
+from PIL import Image, ImageDraw
 
 ap = argparse.ArgumentParser(
     description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -485,6 +487,7 @@ def wrap_deg(d):
 
 
 TARGET = "#b4c06a"  # the yellow-green cylinder, hue ~68
+TARGET_HUE = colorsys.rgb_to_hsv(*(int(TARGET[i : i + 2], 16) / 255 for i in (1, 3, 5)))[0] * 360
 # Measured standing with the arm at 0 (low); they depend on how the camera is taped to the arm.
 CLAW_X, X_TOL = args.claw_x, 30  # image column the object should be centred on
 GRAB_Y = args.grab_y  # object's lower edge at or below this row = within reach
@@ -530,8 +533,35 @@ def look(reader):
         return None, None
     state["jpeg"] = jpeg
     out = {}
-    find_colors(jpeg, a, out=out)
-    return out.get("overlay"), out.get("box")
+    find_colors(jpeg, a, out=out)  # for the overlay picture only
+    return out.get("overlay"), find_target(jpeg)
+
+
+def find_target(jpeg):
+    """Box of the one solid target-coloured blob, or None. Orange in view must never pull the
+    dog: JPEG leaves a yellow-green fringe round orange things, and dog_follow's blob finder
+    boxed that fringe as the target when the cylinder was out of view (15:59, frame 315). So:
+    nothing within 8 px of orange counts, no joining of scattered specks, and the blob must
+    fill its own box (a fringe or a scatter does not)."""
+    img = Image.open(io.BytesIO(jpeg)).convert("RGB")
+    if a.rotate:
+        img = img.rotate(-a.rotate, expand=True)
+    hsv = np.asarray(img.convert("HSV"), dtype=np.float32)
+    hue = hsv[..., 0] * (360.0 / 255.0)
+    vivid = (hsv[..., 1] >= a.color_sat_min) & (hsv[..., 2] >= a.color_val_min)
+
+    def near(centre, tol):
+        d = np.abs(hue - centre)
+        return (np.minimum(d, 360 - d) <= tol) & vivid
+
+    green = near(TARGET_HUE, a.color_hue_tolerance) & ~vision._grow(near(20, 25), 8)  # red..orange
+    blob = vision._biggest_blob(green)
+    if blob is None or blob.sum() < 120:
+        return None
+    x0, y0, x1, y1 = vision._box(blob)
+    if blob.sum() < 0.45 * (x1 - x0 + 1) * (y1 - y0 + 1) or min(x1 - x0, y1 - y0) < 10:
+        return None  # a fringe, a scatter or a sliver; the far cylinder is 17 px wide
+    return x0, y0, x1, y1
 
 
 def dopamine(good):
