@@ -533,7 +533,8 @@ def look(reader):
         return None, None
     state["jpeg"] = jpeg
     out = {}
-    find_colors(jpeg, a, out=out)  # for the overlay picture only
+    find_colors(jpeg, a, out=out)  # for the overlay picture, and the plain box
+    state["plain_box"] = out.get("box")
     return out.get("overlay"), find_target(jpeg)
 
 
@@ -774,23 +775,30 @@ def main():
             cmd(args.gait)
             nap(0.15)
             cmd(f"i 1 {ARM_FWD} 2 {CLAW_OPEN}")
-            t, off = time.monotonic(), False
+            t, off, gait, t_sw = time.monotonic(), False, args.gait, 0.0
             # shortcut: --walk-s cap instead of edge detection; the dog is on a table
             while not stop.is_set() and time.monotonic() - t < args.walk_s:
                 b = state["box"]
                 if b is not None and b[2] - b[0] >= FILL:
                     break
-                # still small and sliding off the claw line: the crawl veered, it would pass
-                # outside a jaw (15:52). Stop and let the pursuit circuit aim again.
-                late = time.monotonic() - t > 0.6  # the arm has finished swinging forward
-                if (
-                    late
-                    and b is not None
-                    and b[2] - b[0] < 90
-                    and abs((b[0] + b[2]) / 2 - CLAW_X) > 50
-                ):
-                    off = True
-                    break
+                now = time.monotonic()
+                if now - t > 0.6 and b is not None and b[2] - b[0] < 90:  # not yet in the jaws
+                    # The crawl veers: at 16:16 a target 23 px off line slid out past the right
+                    # jaw. So the pursuit circuit steers the crawl in too, with the arc gaits.
+                    err = (b[0] + b[2]) / 2 - CLAW_X
+                    if abs(err) > 110:  # nearly out of the picture: stop and aim standing
+                        off = True
+                        break
+                    want = gait
+                    if abs(err) > 25:
+                        left = args.turn_sign * turn_step(brain, err) > 0
+                        want = args.gait[:-1] + ("L" if left else "R")
+                    elif abs(err) < 12:
+                        want = args.gait
+                    if want != gait and now - t_sw > 0.4:
+                        gait, t_sw = want, now
+                        cmd(gait)
+                        cmd(f"i 1 {ARM_FWD} 2 {CLAW_OPEN}")
                 nap(0.05)
             cmd(f"i 2 {CLAW_SHUT}")
             nap(0.5)
@@ -803,7 +811,11 @@ def main():
             if off:
                 say("re-aiming", "the target slid off the claw line during the crawl in")
                 return False
-            if b is None or b[3] < HELD_Y:  # held = green inside the jaws, at the picture bottom
+            # Held = green fills the picture down to its bottom edge. The plain colour box, not
+            # find_target: a cylinder at the lens is shadowed and patchy and failed the solid-blob
+            # test, so the 16:17 run held it and called it a miss.
+            b = state.get("plain_box")
+            if b is None or b[3] < HELD_Y or b[2] - b[0] < FILL:
                 say("missed", "the claw is empty: backing off to try again")
                 burst("kbk", 0.8)
                 return False
@@ -958,6 +970,9 @@ def main():
                 # shortcut: --walk-s cap per walk instead of edge detection; the dog is on a table
                 while not stop.is_set() and time.monotonic() - t < args.walk_s:
                     b = state["box"]
+                    if b is None and time.monotonic() - (state["seen"] or 0) < 0.7:
+                        nap(0.05)  # one blurred frame is not a lost target (16:17: nine restarts)
+                        continue
                     if b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > X_TOL:
                         break
                     if ready(b):
