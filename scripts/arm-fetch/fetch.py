@@ -722,7 +722,9 @@ def main():
         nap(secs)
         cmd("kup")
         cmd(f"i 0 {aim['pan']}")
-        nap(0.6)  # let the camera settle before the next look (0.9 until 15:40)
+        # 0.6 was tried at 15:40: reads straight after a turn came out "on line" when the
+        # target was 55 px off (runs of 15:52 and 15:59, both missed)
+        nap(0.9)  # let the dog and the camera settle before the next look
         fly["turning"] = False
 
     try:
@@ -762,6 +764,25 @@ def main():
             cmd("kup")
             nap(0.6)
 
+        def steer(err, gait, t_sw, pose=None):
+            """The pursuit circuit steers a crawl with the arc gaits: the crawl veers (16:16 a
+            target 23 px off line slid past the right jaw; 16:22 took 48 s of stop-and-turn).
+            Returns the gait now playing and when it was last switched."""
+            want = gait
+            if abs(err) > 25:
+                left = args.turn_sign * turn_step(brain, err) > 0
+                want = args.gait[:-1] + ("L" if left else "R")
+            elif abs(err) < 12:
+                want = args.gait
+            now = time.monotonic()
+            if want == gait or now - t_sw < 0.4:
+                return gait, t_sw
+            cmd(want)
+            if pose:
+                cmd(pose)  # a new gait puts the arm and claw back
+            print(f"         steering the crawl: {want}, target {err:+.0f}px off", flush=True)
+            return want, now
+
         def grab():
             """One motion: keep walking with the arm forward and the claw open until the target
             fills the picture between the jaws, then close. Measured 2026-12-05 15:40: the pose
@@ -774,12 +795,16 @@ def main():
             cmd(args.gait)
             nap(0.15)
             cmd(f"i 1 {ARM_FWD} 2 {CLAW_OPEN}")
-            t = time.monotonic()
+            t, gait, t_sw = time.monotonic(), args.gait, 0.0
             # shortcut: --walk-s cap instead of edge detection; the dog is on a table
             while not stop.is_set() and time.monotonic() - t < args.walk_s:
                 b = state["box"]
                 if danger() or (b is not None and b[2] - b[0] >= FILL):
                     break
+                if time.monotonic() - t > 0.6 and b is not None and b[2] - b[0] < 90:
+                    # not yet between the jaws: keep it on the claw line
+                    err = (b[0] + b[2]) / 2 - CLAW_X
+                    gait, t_sw = steer(err, gait, t_sw, f"i 1 {ARM_FWD} 2 {CLAW_OPEN}")
                 nap(0.05)
             cmd(f"i 2 {CLAW_SHUT}")
             nap(0.5)
@@ -949,15 +974,16 @@ def main():
                 # looming circuit detects, and its firing goes straight into the grab.
                 state["moves"] += 1
                 cmd(args.gait)
-                t, done = time.monotonic(), None
+                t, done, gait, t_sw = time.monotonic(), None, args.gait, 0.0
                 # shortcut: --walk-s cap per walk instead of edge detection; the dog is on a table
                 while not stop.is_set() and time.monotonic() - t < args.walk_s:
                     b = state["box"]
-                    if danger() or b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > X_TOL:
-                        break
+                    if danger() or b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > 90:
+                        break  # orange, lost, or too far off for an arc: stop and turn on the spot
                     if ready(b):
                         done = grab()
                         break
+                    gait, t_sw = steer((b[0] + b[2]) / 2 - CLAW_X, gait, t_sw)
                     nap(0.05)
                 if done:
                     break
