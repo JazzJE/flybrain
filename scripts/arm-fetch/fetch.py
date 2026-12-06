@@ -161,6 +161,7 @@ ap.add_argument(
     "connectome with rewired / random",
 )
 ap.add_argument("--avoid", default="#cf8659", help="hex colour the dog must never walk into")
+ap.add_argument("--sit-first", action=argparse.BooleanOptionalAction, default=True)
 ap.add_argument(
     "--gait",
     default="kcrF",
@@ -721,6 +722,12 @@ def main():
     def stand():
         """Stand up and do nothing else until the dog is up: a command sent while it was still
         rising out of a crawl tipped it over (seen by Mark, 2026-12-05 about 16:55)."""
+        # Out of a crawl the front right foot came up cramped and slow (Mark, 16:57): a crawl stops
+        # mid-stride with a leg folded under. Sit first (front legs straighten, weight on the
+        # rear), then stand. A guess to be checked by eye; --no-sit-first goes straight to kup.
+        if args.sit_first:
+            cmd("ksit")
+            nap(1.2)
         cmd("kup")
         nap(STAND_S)
 
@@ -832,11 +839,15 @@ def main():
                 say("missed", "the claw is empty: backing off to try again")
                 burst("kbk", 0.8)
                 return False
-            cmd(f"i 1 {ARM_FWD}")
             run["end"] = "holding the target"
-            say("done", "the target is in the claw")
+            say("done", "the target is in the claw: sitting down with it")
+            cmd("ksit")
+            nap(1.5)
+            cmd(f"i 2 {CLAW_SHUT}")  # a posture puts the head joints back: keep the grip
+            fly["holding"] = True
             nap(4)
             if next_round("holding the target"):
+                fly["holding"] = False
                 say("round over", "dropping it, backing off")
                 cmd(f"i 2 {CLAW_OPEN}")
                 nap(1.0)
@@ -1011,11 +1022,15 @@ def main():
             )
             with open(RUNS, "a") as f:
                 f.write(json.dumps(run) + "\n")
-        say("resting", "stopped by the Stop button" if fly.get("stopped") else "")
-        cmd("kup", force=True)  # ends a gait or a pick that is still playing
-        cmd(f"i 0 0 1 0 2 {CLAW_SHUT}", force=True)  # head straight, arm low, claw shut
-        time.sleep(0.5)
-        bot.close(rest=True)
+        if fly.get("holding") and not fly.get("stopped"):
+            say("sitting", "holding the target; Stop or the next run resets the pose")
+            bot.close(rest=False)  # stays sitting with the claw shut
+        else:
+            say("resting", "stopped by the Stop button" if fly.get("stopped") else "")
+            cmd("kup", force=True)  # ends a gait or a pick that is still playing
+            cmd(f"i 0 0 1 0 2 {CLAW_SHUT}", force=True)  # head straight, arm low, claw shut
+            time.sleep(0.5)
+            bot.close(rest=True)
         cam.stop()
 
 
