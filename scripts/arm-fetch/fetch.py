@@ -763,6 +763,25 @@ def main():
             # also starts the grab; drop this if only the circuit may start it
             return fired() or (wide >= args.grab_width and not args.circuit_only)
 
+        def steer(err, gait, t_sw, pose=None):
+            """The pursuit circuit steers a crawl with the arc gaits: the crawl veers (16:16 a
+            target 23 px off line slid past the right jaw; 16:22 took 48 s of stop-and-turn).
+            Returns the gait now playing and when it was last switched."""
+            want = gait
+            if abs(err) > 25:
+                left = args.turn_sign * turn_step(brain, err) > 0
+                want = args.gait[:-1] + ("L" if left else "R")
+            elif abs(err) < 12:
+                want = args.gait
+            now = time.monotonic()
+            if want == gait or now - t_sw < 0.4:
+                return gait, t_sw
+            cmd(want)
+            if pose:
+                cmd(pose)  # a new gait puts the arm and claw back
+            print(f"         steering the crawl: {want}, target {err:+.0f}px off", flush=True)
+            return want, now
+
         def grab():
             """One motion: keep walking with the arm forward and the claw open until the target
             fills the picture between the jaws, then close. Measured 2026-12-05 15:40: the pose
@@ -789,16 +808,7 @@ def main():
                     if abs(err) > 110:  # nearly out of the picture: stop and aim standing
                         off = True
                         break
-                    want = gait
-                    if abs(err) > 25:
-                        left = args.turn_sign * turn_step(brain, err) > 0
-                        want = args.gait[:-1] + ("L" if left else "R")
-                    elif abs(err) < 12:
-                        want = args.gait
-                    if want != gait and now - t_sw > 0.4:
-                        gait, t_sw = want, now
-                        cmd(gait)
-                        cmd(f"i 1 {ARM_FWD} 2 {CLAW_OPEN}")
+                    gait, t_sw = steer(err, gait, t_sw, f"i 1 {ARM_FWD} 2 {CLAW_OPEN}")
                 nap(0.05)
             cmd(f"i 2 {CLAW_SHUT}")
             nap(0.5)
@@ -966,18 +976,19 @@ def main():
                 # looming circuit detects, and its firing goes straight into the grab.
                 state["moves"] += 1
                 cmd(args.gait)
-                t, done = time.monotonic(), None
+                t, done, gait, t_sw = time.monotonic(), None, args.gait, 0.0
                 # shortcut: --walk-s cap per walk instead of edge detection; the dog is on a table
                 while not stop.is_set() and time.monotonic() - t < args.walk_s:
                     b = state["box"]
                     if b is None and time.monotonic() - (state["seen"] or 0) < 0.7:
                         nap(0.05)  # one blurred frame is not a lost target (16:17: nine restarts)
                         continue
-                    if b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > X_TOL:
-                        break
+                    if b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > 90:
+                        break  # too far off for an arc: stop and turn on the spot
                     if ready(b):
                         done = grab()
                         break
+                    gait, t_sw = steer((b[0] + b[2]) / 2 - CLAW_X, gait, t_sw)
                     nap(0.05)
                 if done:
                     break
