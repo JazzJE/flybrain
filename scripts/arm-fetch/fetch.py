@@ -24,8 +24,6 @@ rules and baselines (no synapses) do not learn.
 """
 
 import argparse
-import colorsys
-import io
 import json
 import math
 import os
@@ -36,12 +34,12 @@ import time
 import webbrowser
 
 import numpy as np
-from dog_follow import view, vision
+from dog_follow import view
 from dog_follow.camera import CMD_SAMPLE, Camera, FrameReader
 from dog_follow.cli import build_parser
 from dog_follow.vision import find_colors
 from flybrain_edge.bittle import Bittle, open_transport
-from PIL import Image, ImageDraw
+from PIL import ImageDraw
 
 ap = argparse.ArgumentParser(
     description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -162,6 +160,7 @@ ap.add_argument(
     help="only the looming circuit may start the grab (no start on size alone): for comparing "
     "connectome with rewired / random",
 )
+ap.add_argument("--avoid", default="#cf8659", help="hex colour the dog must never walk into")
 ap.add_argument(
     "--gait",
     default="kcrF",
@@ -487,7 +486,6 @@ def wrap_deg(d):
 
 
 TARGET = "#b4c06a"  # the yellow-green cylinder, hue ~68
-TARGET_HUE = colorsys.rgb_to_hsv(*(int(TARGET[i : i + 2], 16) / 255 for i in (1, 3, 5)))[0] * 360
 # Measured standing with the arm at 0 (low); they depend on how the camera is taped to the arm.
 CLAW_X, X_TOL = args.claw_x, 30  # image column the object should be centred on
 GRAB_Y = args.grab_y  # object's lower edge at or below this row = within reach
@@ -495,9 +493,12 @@ ARM_FWD = 60  # joint 1: 0 hangs down in front of the chest, 60 points forward
 FILL = 150  # target this wide (of 320) = between the open jaws (seen 113 then 270 px, 15:40)
 HELD_Y = 225  # after closing, arm down: held target reaches the picture bottom (seen 239)
 CLAW_OPEN, CLAW_SHUT = 60, -5  # shortcut: claw sign checked by camera only, not by grip force
+AVOID_LANE, AVOID_Y, AVOID_W = 70, 70, 60  # orange this near the claw line = stop and go round
 MAX_MOVES = 40  # shortcut: hard cap instead of edge detection; the dog is on a table
 
-a = build_parser().parse_args(["--watch", "--rotate", str(args.rotate), "--target-color", TARGET])
+a = build_parser().parse_args(
+    ["--watch", "--rotate", str(args.rotate), "--target-color", TARGET, "--avoid-color", args.avoid]
+)
 view.PAGE = b"""<!doctype html><meta charset=utf-8><title>arm fetch</title>
 <body style="margin:0;background:#111;color:#ddd;font:15px system-ui;text-align:center">
 <p><b style="color:#7fbf3f">Box</b>: the target. <b style="color:#4af">Blue box</b>: where it
@@ -533,36 +534,19 @@ def look(reader):
         return None, None
     state["jpeg"] = jpeg
     out = {}
-    find_colors(jpeg, a, out=out)  # for the overlay picture, and the plain box
-    state["plain_box"] = out.get("box")
-    return out.get("overlay"), find_target(jpeg)
+    find_colors(jpeg, a, out=out)
+    state["avoid"] = out.get("avoid_box")
+    return out.get("overlay"), out.get("box")
 
 
-def find_target(jpeg):
-    """Box of the one solid target-coloured blob, or None. Orange in view must never pull the
-    dog: JPEG leaves a yellow-green fringe round orange things, and dog_follow's blob finder
-    boxed that fringe as the target when the cylinder was out of view (15:59, frame 315). So:
-    nothing within 8 px of orange counts, no joining of scattered specks, and the blob must
-    fill its own box (a fringe or a scatter does not)."""
-    img = Image.open(io.BytesIO(jpeg)).convert("RGB")
-    if a.rotate:
-        img = img.rotate(-a.rotate, expand=True)
-    hsv = np.asarray(img.convert("HSV"), dtype=np.float32)
-    hue = hsv[..., 0] * (360.0 / 255.0)
-    vivid = (hsv[..., 1] >= a.color_sat_min) & (hsv[..., 2] >= a.color_val_min)
-
-    def near(centre, tol):
-        d = np.abs(hue - centre)
-        return (np.minimum(d, 360 - d) <= tol) & vivid
-
-    green = near(TARGET_HUE, a.color_hue_tolerance) & ~vision._grow(near(20, 25), 8)  # red..orange
-    blob = vision._biggest_blob(green)
-    if blob is None or blob.sum() < 120:
+def danger():
+    """The orange box if orange is close and in the dog's lane, else None. Hard rule, not a
+    circuit: it must hold whatever the fly circuits want.
+    shortcut: lane and row are guesses (no orange object was measured), tune on a recorded run."""
+    ab = state.get("avoid")
+    if ab is None or ab[2] < CLAW_X - AVOID_LANE or ab[0] > CLAW_X + AVOID_LANE:
         return None
-    x0, y0, x1, y1 = vision._box(blob)
-    if blob.sum() < 0.45 * (x1 - x0 + 1) * (y1 - y0 + 1) or min(x1 - x0, y1 - y0) < 10:
-        return None  # a fringe, a scatter or a sliver; the far cylinder is 17 px wide
-    return x0, y0, x1, y1
+    return ab if ab[3] >= AVOID_Y or ab[2] - ab[0] >= AVOID_W else None
 
 
 def dopamine(good):
@@ -635,7 +619,8 @@ def watch(reader, preview, loom):
                 box,
                 [
                     f"NOW: {state['phase'].upper()}  {state['doing']}",
-                    f"target: {where}   moves {state['moves']}/{MAX_MOVES}",
+                    f"target: {where}   moves {state['moves']}/{MAX_MOVES}"
+                    + ("   ORANGE IN THE WAY" if danger() else ""),
                     "".join(
                         f"{type(pl.c).__name__} synapses x{pl.change():.2f}  "
                         for pl in plastic.values()
@@ -737,9 +722,7 @@ def main():
         nap(secs)
         cmd("kup")
         cmd(f"i 0 {aim['pan']}")
-        # 0.6 was tried at 15:40: reads straight after a turn came out "on line" when the
-        # target was 55 px off (runs of 15:52 and 15:59, both missed)
-        nap(0.9)  # let the dog and the camera settle before the next look
+        nap(0.6)  # let the camera settle before the next look (0.9 until 15:40)
         fly["turning"] = False
 
     try:
@@ -763,24 +746,21 @@ def main():
             # also starts the grab; drop this if only the circuit may start it
             return fired() or (wide >= args.grab_width and not args.circuit_only)
 
-        def steer(err, gait, t_sw, pose=None):
-            """The pursuit circuit steers a crawl with the arc gaits: the crawl veers (16:16 a
-            target 23 px off line slid past the right jaw; 16:22 took 48 s of stop-and-turn).
-            Returns the gait now playing and when it was last switched."""
-            want = gait
-            if abs(err) > 25:
-                left = args.turn_sign * turn_step(brain, err) > 0
-                want = args.gait[:-1] + ("L" if left else "R")
-            elif abs(err) < 12:
-                want = args.gait
-            now = time.monotonic()
-            if want == gait or now - t_sw < 0.4:
-                return gait, t_sw
-            cmd(want)
-            if pose:
-                cmd(pose)  # a new gait puts the arm and claw back
-            print(f"         steering the crawl: {want}, target {err:+.0f}px off", flush=True)
-            return want, now
+        def dodge(ab):
+            """Back off, turn the orange out of the lane, crawl past while it stays out."""
+            # kvtR moves things right in the picture when --turn-sign is -1: push orange outward
+            side = "R" if ((ab[0] + ab[2]) / 2 > CLAW_X) == (args.turn_sign < 0) else "L"
+            say("avoiding", f"orange at x={(ab[0] + ab[2]) // 2} bottom={ab[3]}: back, turn {side}")
+            burst("kbk", 0.6)
+            burst(f"kvt{side}", 0.4)
+            state["moves"] += 1
+            cmd(args.gait)
+            t = time.monotonic()
+            while not danger() and time.monotonic() - t < 1.5:
+                if nap(0.05):
+                    break
+            cmd("kup")
+            nap(0.6)
 
         def grab():
             """One motion: keep walking with the arm forward and the claw open until the target
@@ -794,38 +774,25 @@ def main():
             cmd(args.gait)
             nap(0.15)
             cmd(f"i 1 {ARM_FWD} 2 {CLAW_OPEN}")
-            t, off, gait, t_sw = time.monotonic(), False, args.gait, 0.0
+            t = time.monotonic()
             # shortcut: --walk-s cap instead of edge detection; the dog is on a table
             while not stop.is_set() and time.monotonic() - t < args.walk_s:
                 b = state["box"]
-                if b is not None and b[2] - b[0] >= FILL:
+                if danger() or (b is not None and b[2] - b[0] >= FILL):
                     break
-                now = time.monotonic()
-                if now - t > 0.6 and b is not None and b[2] - b[0] < 90:  # not yet in the jaws
-                    # The crawl veers: at 16:16 a target 23 px off line slid out past the right
-                    # jaw. So the pursuit circuit steers the crawl in too, with the arc gaits.
-                    err = (b[0] + b[2]) / 2 - CLAW_X
-                    if abs(err) > 110:  # nearly out of the picture: stop and aim standing
-                        off = True
-                        break
-                    gait, t_sw = steer(err, gait, t_sw, f"i 1 {ARM_FWD} 2 {CLAW_OPEN}")
                 nap(0.05)
             cmd(f"i 2 {CLAW_SHUT}")
             nap(0.5)
             cmd("kup")  # arm back down; kup also shuts the claw
             cmd(f"i 2 {CLAW_SHUT}")
             nap(1.5)
+            if danger():
+                fly["turning"] = False
+                return False  # the main loop goes round it
             b = state["box"]
             fly["turning"] = False
             fly["loom_t"] = -1e9  # the next try needs a new loom
-            if off:
-                say("re-aiming", "the target slid off the claw line during the crawl in")
-                return False
-            # Held = green fills the picture down to its bottom edge. The plain colour box, not
-            # find_target: a cylinder at the lens is shadowed and patchy and failed the solid-blob
-            # test, so the 16:17 run held it and called it a miss.
-            b = state.get("plain_box")
-            if b is None or b[3] < HELD_Y or b[2] - b[0] < FILL:
+            if b is None or b[3] < HELD_Y:  # held = green inside the jaws, at the picture bottom
                 say("missed", "the claw is empty: backing off to try again")
                 burst("kbk", 0.8)
                 return False
@@ -879,6 +846,10 @@ def main():
                 if next_round("gave up"):
                     continue
                 break
+            ab = danger()
+            if ab:
+                dodge(ab)
+                continue
             box = state["box"]
             if box is None:
                 lost += 1
@@ -925,7 +896,9 @@ def main():
                 nap(1.5)
                 continue
             if ready(box) and abs(err) <= X_TOL:
-                nap(0.3)  # second look: never start a grab on one reading
+                # Second look: the 15:52 run read "on line" straight after a turn, started the
+                # grab 55 px off, and the cylinder slid past the left jaw.
+                nap(0.3)
                 b = state["box"]
                 if b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > X_TOL:
                     continue
@@ -976,19 +949,15 @@ def main():
                 # looming circuit detects, and its firing goes straight into the grab.
                 state["moves"] += 1
                 cmd(args.gait)
-                t, done, gait, t_sw = time.monotonic(), None, args.gait, 0.0
+                t, done = time.monotonic(), None
                 # shortcut: --walk-s cap per walk instead of edge detection; the dog is on a table
                 while not stop.is_set() and time.monotonic() - t < args.walk_s:
                     b = state["box"]
-                    if b is None and time.monotonic() - (state["seen"] or 0) < 0.7:
-                        nap(0.05)  # one blurred frame is not a lost target (16:17: nine restarts)
-                        continue
-                    if b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > 90:
-                        break  # too far off for an arc: stop and turn on the spot
+                    if danger() or b is None or abs((b[0] + b[2]) / 2 - CLAW_X) > X_TOL:
+                        break
                     if ready(b):
                         done = grab()
                         break
-                    gait, t_sw = steer((b[0] + b[2]) / 2 - CLAW_X, gait, t_sw)
                     nap(0.05)
                 if done:
                     break
