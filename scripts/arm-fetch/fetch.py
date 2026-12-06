@@ -718,10 +718,18 @@ def main():
                 fly["heading"] + cam_deg - args.turn_sign * err * DEG_PER_PX
             )
 
-    def stand():
+    def stand(grip=False):
         """Stand up and do nothing else until the dog is up: a command sent while it was still
         rising out of a crawl tipped it over (seen by Mark, 2026-12-05 about 16:55)."""
+        # Rest first: kup straight out of a crawl catches the front right leg folded mid-stride
+        # and it comes up late. From rest all four legs fold alike; four clean stands at 17:43.
+        cmd("krest")
+        if grip:
+            cmd(f"i 2 {CLAW_SHUT}")  # a posture puts the head joints back: keep the claw shut
+        nap(1.0)
         cmd("kup")
+        if grip:
+            cmd(f"i 2 {CLAW_SHUT}")
         nap(STAND_S)
 
     def burst(gait, secs):
@@ -819,7 +827,7 @@ def main():
                 nap(0.05)
             cmd(f"i 2 {CLAW_SHUT}")
             nap(0.5)
-            stand()  # arm back down; kup also shuts the claw
+            stand(grip=True)  # arm back down, claw kept shut
             cmd(f"i 2 {CLAW_SHUT}")
             nap(0.4)
             if danger():
