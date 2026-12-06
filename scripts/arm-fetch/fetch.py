@@ -493,7 +493,8 @@ ARM_FWD = 60  # joint 1: 0 hangs down in front of the chest, 60 points forward
 FILL = 150  # target this wide (of 320) = between the open jaws (seen 113 then 270 px, 15:40)
 HELD_Y = 225  # after closing, arm down: held target reaches the picture bottom (seen 239)
 CLAW_OPEN, CLAW_SHUT = 60, -5  # shortcut: claw sign checked by camera only, not by grip force
-AVOID_LANE, AVOID_Y, AVOID_W = 70, 70, 60  # orange this near the claw line = stop and go round
+AVOID_LANE, AVOID_Y, AVOID_W = 45, 70, 60  # orange this near the claw line = stop and go round
+# (lane was 70 until 16:51: orange at the picture edge, x about 35, undid every turn to the target)
 MAX_MOVES = 40  # shortcut: hard cap instead of edge detection; the dog is on a table
 
 a = build_parser().parse_args(
