@@ -161,7 +161,6 @@ ap.add_argument(
     "connectome with rewired / random",
 )
 ap.add_argument("--avoid", default="#cf8659", help="hex colour the dog must never walk into")
-ap.add_argument("--sit-first", action=argparse.BooleanOptionalAction, default=True)
 ap.add_argument(
     "--gait",
     default="kcrF",
@@ -722,12 +721,6 @@ def main():
     def stand():
         """Stand up and do nothing else until the dog is up: a command sent while it was still
         rising out of a crawl tipped it over (seen by Mark, 2026-12-05 about 16:55)."""
-        # Out of a crawl the front right foot came up cramped and slow (Mark, 16:57): a crawl stops
-        # mid-stride with a leg folded under. Sit first (front legs straighten, weight on the
-        # rear), then stand. A guess to be checked by eye; --no-sit-first goes straight to kup.
-        if args.sit_first:
-            cmd("ksit")
-            nap(1.2)
         cmd("kup")
         nap(STAND_S)
 
