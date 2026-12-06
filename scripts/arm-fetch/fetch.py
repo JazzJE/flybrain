@@ -39,7 +39,7 @@ from dog_follow.camera import CMD_SAMPLE, Camera, FrameReader
 from dog_follow.cli import build_parser
 from dog_follow.vision import find_colors
 from flybrain_edge.bittle import Bittle, open_transport
-from PIL import ImageDraw
+from PIL import Image, ImageDraw
 
 ap = argparse.ArgumentParser(
     description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -495,6 +495,7 @@ HELD_Y = 225  # after closing, arm down: held target reaches the picture bottom 
 CLAW_OPEN, CLAW_SHUT = 60, -5  # shortcut: claw sign checked by camera only, not by grip force
 AVOID_LANE, AVOID_Y, AVOID_W = 45, 70, 60  # orange this near the claw line = stop and go round
 # (lane was 70 until 16:51: orange at the picture edge, x about 35, undid every turn to the target)
+STAND_S = 2.0  # from a crawl to fully standing; nothing is sent in this time
 MAX_MOVES = 40  # shortcut: hard cap instead of edge detection; the dog is on a table
 
 a = build_parser().parse_args(
@@ -615,9 +616,10 @@ def watch(reader, preview, loom):
                     (4, 4), f"{state['phase']} {state['doing']} | {where}", fill=(255, 255, 0)
                 )
                 shot.save(f"{args.record}/view-{n:05d}.jpg")
+            w = img.width - 1  # the page shows the picture mirrored; the dog's own maths does not
             preview.push(
-                img,
-                box,
+                img.transpose(Image.FLIP_LEFT_RIGHT),
+                box and (w - box[2], box[1], w - box[0], box[3]),
                 [
                     f"NOW: {state['phase'].upper()}  {state['doing']}",
                     f"target: {where}   moves {state['moves']}/{MAX_MOVES}"
@@ -716,12 +718,21 @@ def main():
                 fly["heading"] + cam_deg - args.turn_sign * err * DEG_PER_PX
             )
 
+    def stand():
+        """Stand up and do nothing else until the dog is up: a command sent while it was still
+        rising out of a crawl tipped it over (seen by Mark, 2026-12-05 about 16:55)."""
+        cmd("kup")
+        nap(STAND_S)
+
     def burst(gait, secs):
         state["moves"] += 1
         fly["turning"] = gait.startswith("kvt")
         cmd(gait)
         nap(secs)
-        cmd("kup")
+        if fly["turning"]:
+            cmd("kup")
+        else:
+            stand()
         cmd(f"i 0 {aim['pan']}")
         # 0.6 was tried at 15:40: reads straight after a turn came out "on line" when the
         # target was 55 px off (runs of 15:52 and 15:59, both missed)
@@ -762,8 +773,7 @@ def main():
             while not danger() and time.monotonic() - t < 1.5:
                 if nap(0.05):
                     break
-            cmd("kup")
-            nap(0.6)
+            stand()
 
         def steer(err, gait, t_sw, pose=None):
             """The pursuit circuit steers a crawl with the arc gaits: the crawl veers (16:16 a
@@ -809,9 +819,9 @@ def main():
                 nap(0.05)
             cmd(f"i 2 {CLAW_SHUT}")
             nap(0.5)
-            cmd("kup")  # arm back down; kup also shuts the claw
+            stand()  # arm back down; kup also shuts the claw
             cmd(f"i 2 {CLAW_SHUT}")
-            nap(1.5)
+            nap(0.4)
             if danger():
                 fly["turning"] = False
                 return False  # the main loop goes round it
@@ -830,7 +840,7 @@ def main():
                 say("round over", "dropping it, backing off")
                 cmd(f"i 2 {CLAW_OPEN}")
                 nap(1.0)
-                cmd("kup")
+                stand()
                 burst("kbk", 1.2)
                 return False
             return True
@@ -989,8 +999,7 @@ def main():
                 if done:
                     break
                 if done is None:
-                    cmd("kup")
-                    nap(0.9)
+                    stand()
     finally:
         stop.set()
         if not run.pop("logged", False):
